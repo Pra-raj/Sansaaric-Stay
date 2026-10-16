@@ -1,4 +1,5 @@
 import { dummyBookings, dummyHotels, dummyReviews } from "./placeholder-data";
+import { getSeedExtras } from "./seed-media";
 import { getAccessToken, refreshAccessToken, clearSession } from "./auth";
 import { API_BASE_URL } from "./api-base";
 import { simulateNetwork } from "./simulate-network";
@@ -134,6 +135,9 @@ function titleCase(value: string): string {
 
 function normalizeHotel(raw: RawHotel): Hotel {
   const loc = raw.location;
+  // Tags/amenities come from the frontend seed layer until the API has fields
+  // for them (see seed-media.ts).
+  const extras = getSeedExtras(raw.name ?? "");
   return {
     id: String(raw.id),
     name: raw.name ?? "",
@@ -141,8 +145,8 @@ function normalizeHotel(raw: RawHotel): Hotel {
     propertyType: titleCase(raw.property_type ?? "hotel"),
     rating: Number(raw.avg_rating ?? 0),
     startingPrice: Number(raw.min_price ?? 0),
-    tags: [],
-    amenities: [],
+    tags: extras.tags,
+    amenities: extras.amenities,
     description: raw.description ?? "",
   };
 }
@@ -251,6 +255,26 @@ export async function getHotelReviews(hotelId: string): Promise<Review[]> {
   } catch (err) {
     return fallbackOrThrow(err, () => simulateNetwork(dummyReviews));
   }
+}
+
+export interface SubmitReviewPayload {
+  bookingId: string;
+  rating: number;
+  comment: string;
+}
+
+/** Posts a guest review. The backend only accepts one review per completed stay. */
+export async function submitReview(
+  payload: SubmitReviewPayload,
+): Promise<void> {
+  await apiFetch(`/reviews`, {
+    method: "POST",
+    body: JSON.stringify({
+      booking_id: payload.bookingId,
+      rating: payload.rating,
+      comment: payload.comment,
+    }),
+  });
 }
 
 /** Personalized (or popularity-ranked) picks from the recommendation engine. */

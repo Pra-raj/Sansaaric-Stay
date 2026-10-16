@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import { useAuth } from "@/lib/auth-context";
@@ -113,7 +114,7 @@ export function AuthCardContent() {
   return (
     <div
       ref={cardRef}
-      className="relative w-full overflow-hidden rounded-card border border-border/10 bg-surface shadow-xl transition-[height] duration-[400ms] ease-in-out"
+      className="neo-raised relative w-full overflow-hidden rounded-modal transition-[height] duration-[400ms] ease-in-out"
     >
       <div
         className="flex w-[200%] transition-transform duration-[400ms] ease-in-out"
@@ -123,7 +124,7 @@ export function AuthCardContent() {
       >
         {/* LOGIN PANEL — info block on top, form below */}
         <div ref={loginRef} className="box-border w-1/2 shrink-0 p-8">
-          <p className="text-xs font-semibold uppercase tracking-wide text-brand-600">
+          <p className="text-xs font-semibold uppercase tracking-wide text-brand-700 dark:text-brand-300">
             Welcome back
           </p>
           <h1 className="mt-1 text-2xl font-bold">Log in to Sansaaric Stay</h1>
@@ -174,7 +175,7 @@ export function AuthCardContent() {
               <a
                 href="#"
                 onClick={(e) => e.preventDefault()}
-                className="font-semibold text-brand-600"
+                className="font-semibold text-brand-700 dark:text-brand-300"
               >
                 Forgot password?
               </a>
@@ -188,7 +189,7 @@ export function AuthCardContent() {
             New to Sansaaric Stay?{" "}
             <button
               onClick={() => switchPanel("signup")}
-              className="font-semibold text-brand-600"
+              className="font-semibold text-brand-700 dark:text-brand-300"
             >
               Create an account
             </button>
@@ -197,7 +198,7 @@ export function AuthCardContent() {
 
         {/* SIGNUP PANEL — info block on top, form below */}
         <div ref={signupRef} className="box-border w-1/2 shrink-0 p-8">
-          <p className="text-xs font-semibold uppercase tracking-wide text-brand-600">
+          <p className="text-xs font-semibold uppercase tracking-wide text-brand-700 dark:text-brand-300">
             Get started
           </p>
           <h1 className="mt-1 text-2xl font-bold">Create your account</h1>
@@ -254,7 +255,20 @@ export function AuthCardContent() {
                 onChange={(e) => setAgreedToTerms(e.target.checked)}
                 className="mt-0.5 h-3.5 w-3.5"
               />
-              I agree to the terms &amp; privacy policy
+              I agree to the{" "}
+              <Link
+                href="/terms"
+                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
+              >
+                terms
+              </Link>{" "}
+              &amp;{" "}
+              <Link
+                href="/privacy"
+                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
+              >
+                privacy policy
+              </Link>
             </label>
             <Button type="submit" fullWidth disabled={signupPending}>
               {signupPending ? "Creating account…" : "Create account"}
@@ -265,7 +279,7 @@ export function AuthCardContent() {
             Already have an account?{" "}
             <button
               onClick={() => switchPanel("login")}
-              className="font-semibold text-brand-600"
+              className="font-semibold text-brand-700 dark:text-brand-300"
             >
               Log in
             </button>
@@ -288,7 +302,7 @@ function SocialButton({
   return (
     <button
       type="button"
-      className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-border bg-surface py-2.5 text-sm font-semibold text-ink shadow-sm transition-colors hover:border-brand-500/40 hover:bg-bg"
+      className="neo-pressed neo-pressable flex w-full items-center justify-center gap-2.5 rounded-field py-2.5 text-sm font-semibold text-ink"
     >
       {icon}
       {label}

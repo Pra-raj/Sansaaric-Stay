@@ -96,7 +96,7 @@ export function HotelsView() {
         maxLength={100}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        className="mb-4 w-full max-w-sm rounded-lg border border-border bg-surface px-3.5 py-2.5 text-sm outline-none focus:border-brand-500"
+        className="neo-pressed mb-4 w-full max-w-sm rounded-full border-2 border-transparent px-4 py-2.5 text-sm text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60"
       />
 
       {error && (
@@ -116,9 +116,9 @@ export function HotelsView() {
           No hotels found.
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border/20 bg-surface shadow-sm">
+        <div className="neo-raised overflow-x-auto rounded-card">
           <table className="w-full min-w-[720px] text-left text-sm">
-            <thead className="border-b border-border/20 text-xs text-ink-soft">
+            <thead className="border-b border-border/60 text-xs text-ink-soft">
               <tr>
                 <th className="px-4 py-3 font-semibold">Hotel</th>
                 <th className="px-4 py-3 font-semibold">Type</th>
@@ -129,7 +129,7 @@ export function HotelsView() {
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/10">
+            <tbody className="divide-y divide-border/60">
               {visible.map((h) => (
                 <tr key={h.id}>
                   <td className="max-w-[260px] px-4 py-3">
@@ -165,14 +165,14 @@ export function HotelsView() {
                         <button
                           onClick={() => void toggleStatus(h)}
                           disabled={busyId === h.id}
-                          className="rounded-full px-3 py-1 text-xs font-semibold text-brand-600 hover:bg-brand-50 disabled:opacity-50"
+                          className="rounded-full px-3 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-600/10 disabled:opacity-50 dark:text-brand-300"
                         >
                           {h.status === "Active" ? "Deactivate" : "Activate"}
                         </button>
                         <Link
                           href={`/admin/hotels/${encodeURIComponent(h.id)}`}
                           aria-label={`Edit ${h.name}`}
-                          className="rounded-full p-2 text-ink-soft hover:bg-bg"
+                          className="rounded-full p-2 text-ink-soft hover:bg-brand-600/10 hover:text-ink"
                         >
                           <Pencil aria-hidden className="size-4" />
                         </Link>
@@ -180,7 +180,7 @@ export function HotelsView() {
                           onClick={() => setConfirmId(h.id)}
                           disabled={busyId === h.id}
                           aria-label={`Delete ${h.name}`}
-                          className="rounded-full p-2 text-ink-soft hover:bg-bg hover:text-red-600 disabled:opacity-50"
+                          className="rounded-full p-2 text-ink-soft hover:bg-brand-600/10 hover:text-red-600 disabled:opacity-50"
                         >
                           <Trash2 aria-hidden className="size-4" />
                         </button>

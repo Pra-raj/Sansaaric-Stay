@@ -9,9 +9,9 @@ import type { RevenueSummary } from "@/types";
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-card border border-border/20 bg-surface shadow-sm p-4">
-      <p className="text-xl font-bold">{value}</p>
-      <p className="text-sm text-ink-soft">{label}</p>
+    <div className="neo-raised rounded-card p-4">
+      <p className="tnum text-xl font-bold tracking-tight">{value}</p>
+      <p className="mt-0.5 text-sm text-ink-soft">{label}</p>
     </div>
   );
 }
@@ -64,7 +64,7 @@ export function RevenueView() {
             <Stat label="Cancelled" value={String(data.cancelledBookings)} />
           </div>
 
-          <section className="mt-6 rounded-card border border-border/20 bg-surface shadow-sm p-4">
+          <section className="neo-raised mt-6 rounded-card p-4">
             <h2 className="mb-3 font-semibold">Revenue by month</h2>
             {data.months.length === 0 ? (
               <p className="text-sm text-ink-soft">No revenue yet.</p>

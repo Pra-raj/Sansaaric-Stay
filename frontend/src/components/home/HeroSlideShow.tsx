@@ -13,7 +13,7 @@ function HeroSlideShow() {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   return (
-    <section className="relative flex min-h-[560px] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-brand-700 via-brand-600 to-brand-500 px-4 py-12 text-white md:min-h-[600px] lg:min-h-[480px] lg:px-0 lg:py-0">
+    <section className="relative flex min-h-[560px] w-full items-center justify-center overflow-hidden bg-gradient-to-b from-brand-800 via-brand-600 to-brand-500 px-4 py-14 text-white md:min-h-[600px]">
       {!failed && (
         <video
           key={SLIDES[active]}
@@ -27,11 +27,19 @@ function HeroSlideShow() {
           className="absolute inset-0 h-full w-full object-cover"
         />
       )}
-      <div className="absolute inset-0 bg-black/35" aria-hidden="true" />
-      <div className="relative mx-auto w-full max-w-3xl px-6 text-center">
-        <h1 className="text-3xl font-bold md:text-4xl">
+      {/* Green-tinted scrim so the photo reads as part of the theme. */}
+      <div
+        className="absolute inset-0 bg-gradient-to-b from-brand-950/80 via-brand-950/35 to-brand-950/60"
+        aria-hidden="true"
+      />
+      <div className="reveal relative mx-auto w-full max-w-3xl px-2 text-center sm:px-6">
+        <h1 className="text-balance text-4xl font-bold leading-none tracking-tight md:text-6xl">
           Find your next stay in Nepal
         </h1>
+        <p className="mx-auto mt-4 max-w-[52ch] text-balance text-base leading-relaxed text-white/85">
+          Small hotels, homestays and resorts across Nepal, ready to book in
+          minutes.
+        </p>
         <BookingSearch />
       </div>
       <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 gap-2">
@@ -40,7 +48,9 @@ function HeroSlideShow() {
             key={n}
             onClick={() => setActive(n)}
             aria-label={`Show video ${n + 1}`}
-            className={`h-2 w-2 rounded-full ${n === active ? "bg-white" : "bg-white/40"}`}
+            className={`h-2 rounded-full transition-all ${
+              n === active ? "w-6 bg-white" : "w-2 bg-white/40 hover:bg-white/70"
+            }`}
           />
         ))}
       </div>

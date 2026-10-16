@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown } from "lucide-react";
 
 interface Option {
   value: string;
@@ -43,43 +44,44 @@ export function Select({
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex items-center gap-2 rounded-lg border border-border/10 bg-surface px-3 py-2 text-sm text-ink"
+        className="neo-pressed neo-pressable flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium text-ink"
       >
         {current.label}
-        <svg
-          viewBox="0 0 24 24"
-          className={`h-3.5 w-3.5 transition-transform ${open ? "rotate-180" : ""}`}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={2}
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        <ChevronDown
+          className={`h-4 w-4 text-ink-soft transition-transform ${open ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
       </button>
 
       {open && (
         <ul
           role="listbox"
-          className="absolute right-0 z-20 mt-1.5 w-full min-w-[9rem] overflow-hidden rounded-lg border border-border/10 bg-surface py-1 shadow-lg"
+          aria-label="Sort options"
+          className="neo-raised absolute right-0 z-20 mt-2 w-full min-w-44 overflow-hidden rounded-field p-1.5"
         >
-          {options
-            .filter((o) => o.value !== value)
-            .map((o) => (
-              <li key={o.value}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={false}
-                  onClick={() => {
-                    onChange(o.value);
-                    setOpen(false);
-                  }}
-                  className="block w-full px-3 py-2 text-left text-sm text-ink hover:bg-bg"
-                >
-                  {o.label}
-                </button>
-              </li>
-            ))}
+          {options.map((o) => (
+            <li key={o.value}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={o.value === value}
+                onClick={() => {
+                  onChange(o.value);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-full px-3 py-2 text-left text-sm transition-colors ${
+                  o.value === value
+                    ? "bg-brand-600/10 font-semibold text-brand-700 dark:text-brand-300"
+                    : "text-ink hover:bg-brand-600/10"
+                }`}
+              >
+                {o.label}
+                {o.value === value && (
+                  <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            </li>
+          ))}
         </ul>
       )}
     </div>

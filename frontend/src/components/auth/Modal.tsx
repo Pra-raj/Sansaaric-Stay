@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { X } from "lucide-react";
 
 export function Modal({
   children,
@@ -44,7 +45,7 @@ useEffect(() => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 px-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-brand-950/50 px-4 backdrop-blur-sm"
       onClick={onClose}
       role="presentation"
     >
@@ -58,9 +59,9 @@ useEffect(() => {
         <button
           onClick={onClose}
           aria-label="Close"
-          className="absolute -top-3 -right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-white text-ink shadow-md transition-transform hover:scale-105"
+          className="neo-sm neo-pressable absolute -right-3 -top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full text-ink"
         >
-          ✕
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
         {children}
       </div>

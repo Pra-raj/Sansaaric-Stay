@@ -38,11 +38,9 @@ export function Card({
   bodyClassName?: string;
 }) {
   return (
-    <section
-      className={`rounded-card border border-border/20 bg-surface shadow-sm ${className}`}
-    >
+    <section className={`neo-raised rounded-card ${className}`}>
       {title && (
-        <header className="flex items-center justify-between gap-3 border-b border-border/20 px-5 py-3.5">
+        <header className="flex items-center justify-between gap-3 border-b border-border/60 px-5 py-3.5">
           <h2 className="text-sm font-semibold">{title}</h2>
           {action}
         </header>
@@ -54,7 +52,7 @@ export function Card({
 
 export function CardLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <Link href={href} className="text-xs font-semibold text-brand-600 hover:underline">
+    <Link href={href} className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300">
       {children}
     </Link>
   );
@@ -75,10 +73,10 @@ export function StatCard({
   hint?: string;
 }) {
   return (
-    <div className="rounded-card border border-border/20 bg-surface p-5 shadow-sm">
+    <div className="neo-raised rounded-card p-5">
       <div className="flex items-start justify-between">
         <p className="text-sm font-medium text-ink-soft">{label}</p>
-        <span className="flex size-9 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+        <span className="neo-sm flex size-9 items-center justify-center rounded-full text-brand-700 dark:text-brand-300">
           <Icon aria-hidden className="size-[18px]" />
         </span>
       </div>

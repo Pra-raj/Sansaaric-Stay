@@ -3,31 +3,67 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-rgb: 247 247 249;
-  --surface-rgb: 255 255 255;
-  --ink-rgb: 20 22 26;
-  --ink-soft-rgb: 92 98 112;
-  --border-rgb: 226 229 233;
+  --bg-rgb: 232 238 229;
+  --surface-rgb: 240 245 237;
+  --ink-rgb: 30 42 34;
+  --ink-soft-rgb: 91 107 94;
+  --border-rgb: 209 219 206;
+
+  /* Soft neumorphic depth, green-tinted so shadows never read gray. */
+  --neo-raised:
+    8px 8px 18px rgb(44 74 42 / 0.14),
+    -8px -8px 18px rgb(255 255 255 / 0.85);
+  --neo-sm:
+    4px 4px 10px rgb(44 74 42 / 0.12),
+    -4px -4px 10px rgb(255 255 255 / 0.8);
+  --neo-pressed:
+    inset 5px 5px 12px rgb(44 74 42 / 0.13),
+    inset -5px -5px 12px rgb(255 255 255 / 0.85);
+  --neo-ring: rgb(56 113 62 / 0.28);
 }
 
 .dark {
-  --bg-rgb: 15 17 21;
-  --surface-rgb: 26 28 34;
-  --ink-rgb: 237 238 240;
-  --ink-soft-rgb: 156 162 175;
-  --border-rgb: 58 63 72;
+  --bg-rgb: 14 20 16;
+  --surface-rgb: 23 31 25;
+  --ink-rgb: 232 237 232;
+  --ink-soft-rgb: 163 179 166;
+  --border-rgb: 44 56 47;
+
+  --neo-raised:
+    8px 8px 18px rgb(0 0 0 / 0.55),
+    -8px -8px 18px rgb(255 255 255 / 0.06);
+  --neo-sm:
+    4px 4px 10px rgb(0 0 0 / 0.5),
+    -4px -4px 10px rgb(255 255 255 / 0.05);
+  --neo-pressed:
+    inset 5px 5px 12px rgb(0 0 0 / 0.55),
+    inset -5px -5px 12px rgb(255 255 255 / 0.05);
+  --neo-ring: rgb(159 196 142 / 0.35);
 }
 
 @theme {
-  --color-brand-50: #f1f8ee;
-  --color-brand-100: #dcefd5;
+  /* Forest green resampled from the logo canopy. */
+  --color-brand-50: #f2f7ef;
+  --color-brand-100: #e0edd8;
+  --color-brand-200: #c6ddb8;
+  --color-brand-300: #9fc48e;
+  --color-brand-400: #74a661;
   --color-brand-500: #4f8f45;
-  --color-brand-600: #2f6b36;
-  --color-brand-700: #24552d;
+  --color-brand-600: #38713e;
+  --color-brand-700: #2c5a32;
+  --color-brand-800: #234a2a;
+  --color-brand-900: #1c3a23;
+  --color-brand-950: #101f14;
+  /* Logo-sun gold. Stars only, nowhere else. */
   --color-accent-400: #f3c84b;
   --color-accent-500: #e5ae24;
-  --color-link: #2f6b36;
-  --radius-card: 16px;
+  --color-link: #38713e;
+  --radius-card: 20px;
+  --radius-field: 16px;
+  --radius-modal: 24px;
+  /* Overridden on <html> by next/font variable classes; these are fallbacks. */
+  --font-display: "Outfit", "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
 }
 
 @theme inline {
@@ -40,8 +76,17 @@
 
 @layer base {
   body {
-    @apply bg-bg text-ink antialiased;
+    @apply bg-bg font-sans text-ink antialiased;
+    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
     caret-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display), var(--font-sans), ui-sans-serif,
+      system-ui, sans-serif;
+    letter-spacing: -0.015em;
   }
 
   input,
@@ -53,5 +98,120 @@
   :focus-visible {
     outline: 2px solid var(--color-brand-500);
     outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-brand-200);
+  }
+
+  .dark ::selection {
+    background: var(--color-brand-800);
+  }
+}
+
+@layer components {
+  /* Soft-neumorphism surfaces. Raised for cards and buttons,
+     pressed (inset) for inputs and selected states. */
+  .neo-raised {
+    background: rgb(var(--surface-rgb));
+    box-shadow: var(--neo-raised);
+  }
+
+  .neo-sm {
+    background: rgb(var(--surface-rgb));
+    box-shadow: var(--neo-sm);
+  }
+
+  .neo-pressed {
+    background: rgb(var(--surface-rgb));
+    box-shadow: var(--neo-pressed);
+  }
+
+  /* Tactile press: raised at rest, pressed while held. */
+  .neo-pressable {
+    transition:
+      box-shadow 0.18s ease-out,
+      transform 0.18s ease-out,
+      background-color 0.18s ease-out;
+  }
+
+  .neo-pressable:active {
+    box-shadow: var(--neo-pressed);
+    transform: translateY(1px) scale(0.99);
+  }
+
+  /* Primary CTA stays solid green for contrast; depth comes from shadow. */
+  .btn-primary {
+    box-shadow:
+      5px 5px 12px rgb(44 74 42 / 0.35),
+      -3px -3px 8px rgb(255 255 255 / 0.25);
+    transition:
+      box-shadow 0.18s ease-out,
+      transform 0.18s ease-out,
+      background-color 0.18s ease-out;
+  }
+
+  .btn-primary:hover {
+    box-shadow:
+      7px 7px 16px rgb(44 74 42 / 0.4),
+      -3px -3px 8px rgb(255 255 255 / 0.25);
+    transform: translateY(-1px);
+  }
+
+  .btn-primary:active {
+    box-shadow:
+      inset 4px 4px 10px rgb(0 0 0 / 0.3),
+      inset -3px -3px 8px rgb(255 255 255 / 0.15);
+    transform: translateY(1px) scale(0.99);
+  }
+
+  .dark .btn-primary {
+    box-shadow:
+      5px 5px 12px rgb(0 0 0 / 0.5),
+      -3px -3px 8px rgb(255 255 255 / 0.06);
+  }
+
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer utilities {
+  /* Entrance reveal. Driven by --reveal-delay for stagger. */
+  .reveal {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    animation: neo-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation-delay: var(--reveal-delay, 0ms);
+  }
+
+  @keyframes neo-rise {
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal {
+    opacity: 1;
+    transform: none;
+  }
+
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

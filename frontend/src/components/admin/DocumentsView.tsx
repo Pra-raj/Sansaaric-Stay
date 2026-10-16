@@ -228,14 +228,14 @@ function DocumentDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-brand-950/50 p-5"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="doc-detail-title"
-        className="max-h-[80vh] w-full max-w-[480px] overflow-y-auto rounded-lg border border-border bg-surface p-5"
+        className="neo-raised max-h-[80vh] w-full max-w-[480px] overflow-y-auto rounded-modal p-5"
       >
         <h3 id="doc-detail-title" className="mb-3 text-base font-semibold">
           Document details
@@ -260,7 +260,7 @@ function DocumentDetailModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-border bg-white px-3 py-2 text-[13px] font-semibold text-ink hover:bg-bg dark:hover:bg-ink/5"
+            className="neo-pressed neo-pressable rounded-full px-4 py-2 text-[13px] font-semibold text-ink"
           >
             Close
           </button>
@@ -268,7 +268,7 @@ function DocumentDetailModal({
             type="button"
             onClick={() => void train()}
             disabled={!detail || training}
-            className="rounded-lg border border-brand-500 bg-brand-500 px-3 py-2 text-[13px] font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
+            className="btn-primary rounded-full bg-brand-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
           >
             {training ? "Re-training…" : "Re-train"}
           </button>

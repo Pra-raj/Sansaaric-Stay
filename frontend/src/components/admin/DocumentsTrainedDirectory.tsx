@@ -79,19 +79,19 @@ export function TrainedDirectory({ documents, loadFailed, onView, onChanged }: T
   }
 
   const fileBtn =
-    "block w-full border-b border-border/10 px-3.5 py-2.5 text-left last:border-b-0 hover:bg-bg";
+    "block w-full border-b border-border/60 px-3.5 py-2.5 text-left last:border-b-0 hover:bg-brand-600/5";
 
   return (
     <div>
       <div className="grid gap-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
-        <div className="max-h-[480px] self-start overflow-y-auto rounded-lg border border-border/20 bg-surface">
+        <div className="neo-raised max-h-[480px] self-start overflow-y-auto rounded-card p-1.5">
           {documents.map((doc) => (
             <button
               key={doc.id}
               type="button"
               onClick={() => setPickedId(doc.id)}
               aria-pressed={activeId === doc.id}
-              className={`${fileBtn} ${activeId === doc.id ? "bg-brand-50" : ""}`}
+              className={`${fileBtn} rounded-field ${activeId === doc.id ? "bg-brand-600/10" : ""}`}
             >
               <span className="block truncate text-[13.5px] font-semibold">
                 {doc.name}
@@ -106,7 +106,7 @@ export function TrainedDirectory({ documents, loadFailed, onView, onChanged }: T
           ))}
         </div>
 
-        <div className="flex min-w-0 flex-col rounded-lg border border-border/20 bg-surface p-4">
+        <div className="neo-raised flex min-w-0 flex-col rounded-card p-4">
           <div className="mb-2.5 flex flex-wrap items-baseline gap-2.5">
             <h3 className="text-[15px] font-semibold">{detail?.name || "—"}</h3>
             <span className="text-xs text-ink-soft">
@@ -114,7 +114,7 @@ export function TrainedDirectory({ documents, loadFailed, onView, onChanged }: T
             </span>
           </div>
 
-          <div className="min-h-[220px] flex-1 overflow-y-auto rounded-md border border-border/20 bg-bg p-3.5 text-[13.5px] leading-relaxed">
+          <div className="neo-pressed min-h-[220px] flex-1 overflow-y-auto rounded-field p-3.5 text-[13.5px] leading-relaxed">
             {detailError ? (
               <p className="text-sm text-red-600">{detailError}</p>
             ) : !detail ? (
@@ -135,12 +135,12 @@ export function TrainedDirectory({ documents, loadFailed, onView, onChanged }: T
             )}
           </div>
 
-          <div className="mt-3 flex flex-wrap gap-2 border-t border-border/20 pt-3">
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-border/60 pt-3">
             <button
               type="button"
               disabled={!detail}
               onClick={() => detail && onView(detail.id)}
-              className="text-[13px] font-semibold text-brand-600 hover:underline disabled:opacity-50 disabled:no-underline"
+              className="text-[13px] font-semibold text-brand-700 hover:underline dark:text-brand-300 disabled:opacity-50 disabled:no-underline"
             >
               Details
             </button>
@@ -148,7 +148,7 @@ export function TrainedDirectory({ documents, loadFailed, onView, onChanged }: T
               type="button"
               disabled={!detail || retrainingId === detail?.id}
               onClick={() => detail && void retrain(detail.id)}
-              className="text-[13px] font-semibold text-brand-600 hover:underline disabled:opacity-50 disabled:no-underline"
+              className="text-[13px] font-semibold text-brand-700 hover:underline dark:text-brand-300 disabled:opacity-50 disabled:no-underline"
             >
               {retrainingId === detail?.id ? "Re-training…" : "Re-train"}
             </button>

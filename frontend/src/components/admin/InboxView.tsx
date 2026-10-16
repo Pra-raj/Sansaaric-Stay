@@ -16,7 +16,7 @@ import { InboxThread as ThreadPane } from "./InboxThread";
 const channelFilters = ["All", ...INBOX_CHANNELS] as const;
 type ChannelFilter = (typeof channelFilters)[number];
 
-const panel = "flex min-h-0 flex-col overflow-hidden rounded-card border border-border/20 bg-surface";
+const panel = "neo-raised flex min-h-0 flex-col overflow-hidden rounded-card";
 
 // WS4: the inbox is refreshed by the SSE event stream instead of a fixed poll.
 // A reconnect catches up automatically: the server's refresh watermark is
@@ -172,18 +172,18 @@ export function InboxView() {
       <div className="grid gap-3 lg:h-[calc(100dvh-13rem)] lg:grid-cols-[minmax(240px,25%)_minmax(0,40%)_minmax(240px,25%)]">
         {/* Column 1 — conversation list */}
         <section aria-label="Conversations" className={`${panel} min-h-[360px] lg:min-h-0`}>
-          <div className="flex items-center gap-2 border-b border-border/20 px-3.5 py-3">
+          <div className="flex items-center gap-2 border-b border-border/60 px-3.5 py-3">
             <h2 className="text-sm font-semibold">Inbox</h2>
           </div>
 
-          <div className="border-b border-border/20 p-2.5">
+          <div className="border-b border-border/60 p-2.5">
             <input
               type="text"
               autoComplete="off"
               placeholder="Search by name / email / phone"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-lg border border-border bg-surface px-2.5 py-2 text-[13px] outline-none focus:border-brand-500"
+              className="neo-pressed w-full rounded-full border-2 border-transparent px-3.5 py-2 text-[13px] text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60"
             />
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               {channelFilters.map((c) => (
@@ -192,10 +192,10 @@ export function InboxView() {
                   type="button"
                   onClick={() => setChannel(c)}
                   aria-pressed={channel === c}
-                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-all ${
                     channel === c
-                      ? "border-ink bg-ink text-white"
-                      : "border-border bg-surface text-ink-soft hover:bg-bg"
+                      ? "bg-brand-600 text-white shadow-[inset_2px_2px_6px_rgb(0_0_0/0.3)]"
+                      : "neo-pressed neo-pressable text-ink-soft"
                   }`}
                 >
                   {c}
@@ -252,7 +252,7 @@ export function InboxView() {
                   setThreadErrorId(null);
                   setReloadKey((k) => k + 1);
                 }}
-                className="rounded-lg border border-brand-500 bg-brand-500 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-brand-600"
+                className="btn-primary rounded-full bg-brand-600 px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-brand-700"
               >
                 Retry
               </button>

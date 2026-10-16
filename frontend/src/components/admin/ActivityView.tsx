@@ -97,7 +97,7 @@ export function ActivityView() {
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="flex flex-wrap gap-1">
+        <div className="neo-pressed flex flex-wrap gap-1 rounded-full p-1">
           {filters.map((f) => (
             <button
               key={f}
@@ -106,8 +106,10 @@ export function ActivityView() {
                 setLimit(PAGE_SIZE);
               }}
               aria-pressed={filter === f}
-              className={`rounded-full px-3 py-1 text-sm font-medium ${
-                filter === f ? "bg-brand-50 text-brand-700" : "text-ink-soft hover:bg-surface"
+              className={`rounded-full px-3 py-1 text-sm font-medium transition-all ${
+                filter === f
+                  ? "bg-brand-600 font-semibold text-white shadow-[inset_2px_2px_6px_rgb(0_0_0/0.3)]"
+                  : "text-ink-soft hover:text-ink"
               }`}
             >
               {f === "all" ? "All" : activityCategoryLabels[f]}
@@ -124,7 +126,7 @@ export function ActivityView() {
             setQuery(e.target.value);
             setLimit(PAGE_SIZE);
           }}
-          className="w-full max-w-xs rounded-lg border border-border bg-surface px-3.5 py-2 text-sm outline-none focus:border-brand-500 sm:ml-auto"
+          className="neo-pressed w-full max-w-xs rounded-full border-2 border-transparent px-4 py-2 text-sm text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60 sm:ml-auto"
         />
       </div>
 
@@ -152,14 +154,14 @@ export function ActivityView() {
               return (
                 <Fragment key={e.id}>
                   {newDay && (
-                    <li className="border-y border-border/20 bg-bg px-5 py-1.5 text-xs font-semibold uppercase tracking-wide text-ink-soft first:border-t-0">
+                    <li className="border-y border-border/60 bg-bg px-5 py-1.5 text-xs font-semibold uppercase tracking-wide text-ink-soft first:border-t-0">
                       {day}
                     </li>
                   )}
-                  <li className="flex items-center gap-4 border-b border-border/20 px-5 py-3.5 last:border-b-0">
+                  <li className="flex items-center gap-4 border-b border-border/60 px-5 py-3.5 last:border-b-0">
                     <span
-                      className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${
-                        e.level === "warning" ? "bg-amber-50 text-amber-700" : "bg-brand-50 text-brand-600"
+                      className={`neo-sm flex size-9 shrink-0 items-center justify-center rounded-full ${
+                        e.level === "warning" ? "text-amber-600" : "text-brand-700 dark:text-brand-300"
                       }`}
                     >
                       <Icon aria-hidden className="size-[18px]" />

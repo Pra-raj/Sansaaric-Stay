@@ -71,7 +71,7 @@ function Frame({ children }: { children: ReactNode }) {
 
   return (
     <div className="min-h-dvh bg-bg">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r border-border/20 bg-surface lg:block">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r border-border/60 bg-surface lg:block">
         <AdminNav />
       </aside>
 
@@ -80,7 +80,7 @@ function Frame({ children }: { children: ReactNode }) {
           <button
             aria-label="Close menu"
             onClick={() => setDrawer(false)}
-            className="absolute inset-0 bg-black/40"
+            className="absolute inset-0 bg-brand-950/50"
           />
           <aside
             role="dialog"
@@ -90,7 +90,7 @@ function Frame({ children }: { children: ReactNode }) {
             <button
               aria-label="Close menu"
               onClick={() => setDrawer(false)}
-              className="absolute right-3 top-4 rounded-lg p-2 text-ink-soft hover:bg-bg"
+              className="absolute right-3 top-4 rounded-full p-2 text-ink-soft hover:bg-brand-600/10"
             >
               <X aria-hidden className="size-5" />
             </button>
@@ -100,11 +100,11 @@ function Frame({ children }: { children: ReactNode }) {
       )}
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-border/20 bg-surface/90 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-border/60 bg-surface/90 px-4 backdrop-blur sm:px-6 lg:px-8">
           <button
             onClick={() => setDrawer(true)}
             aria-label="Open menu"
-            className="-ml-1 rounded-lg p-2 text-ink-soft hover:bg-bg lg:hidden"
+            className="-ml-1 rounded-full p-2 text-ink-soft hover:bg-brand-600/10 lg:hidden"
           >
             <Menu aria-hidden className="size-5" />
           </button>
@@ -112,7 +112,7 @@ function Frame({ children }: { children: ReactNode }) {
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Link
               href="/"
-              className="hidden items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-ink-soft hover:bg-bg hover:text-ink sm:flex"
+              className="hidden items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium text-ink-soft hover:bg-brand-600/10 hover:text-ink sm:flex"
             >
               View site <ExternalLink aria-hidden className="size-3.5" />
             </Link>

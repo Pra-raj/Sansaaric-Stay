@@ -18,6 +18,10 @@ const links = [
     label: "Search",
   },
   {
+    href: "/reels",
+    label: "Reels",
+  },
+  {
     href: "/account",
     label: "Bookings",
   },
@@ -28,29 +32,32 @@ function TopNav() {
   const { openLogin, openSignup } = useAuthModal();
   const { isLoggedIn, user } = useAuth();
   return (
-    <header className="sticky top-0 z-40 border-b border-brand-100 bg-surface/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3.5 sm:px-6 lg:gap-6">
+    <header className="sticky top-0 z-40 border-b border-border/60 bg-bg/90 backdrop-blur">
+      <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 sm:px-6 lg:gap-6">
         <Link
           href="/"
-          className="shrink-0 text-lg font-bold tracking-wide text-brand-700"
+          className="shrink-0 font-display text-lg font-bold tracking-wide text-brand-700 dark:text-brand-300"
         >
           Sansaaric Stay
         </Link>
 
         <form action="/search" className="hidden flex-1 lg:block">
-          <div className="relative flex max-w-sm items-center gap-2 rounded-full border border-brand-100 bg-bg px-3.5 py-2 transition-colors focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100">
-            <Search aria-hidden className="size-4 text-brand-600" />
+          <div className="neo-pressed relative flex max-w-sm items-center gap-2 rounded-full px-3.5 py-2 transition-shadow focus-within:shadow-[0_0_0_3px_var(--neo-ring)]">
+            <Search aria-hidden className="size-4 shrink-0 text-brand-600" />
             <input
               name="q"
               type="text"
               placeholder="Search destinations, hotels.."
               aria-label="Search destinations and hotels"
-              className="w-full bg-transparent text-sm outline-none placeholder:text-ink-soft"
+              className="w-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-soft"
             />
           </div>
         </form>
 
-        <nav className="hidden items-center gap-6 text-sm font-medium text-ink-soft lg:flex">
+        <nav
+          aria-label="Primary"
+          className="hidden items-center gap-6 text-sm font-medium text-ink-soft lg:flex"
+        >
           {links.map((l) => (
             <Link key={l.href} href={l.href} className="hover:text-link">
               {l.label}
@@ -58,7 +65,7 @@ function TopNav() {
           ))}
         </nav>
 
-        <div className="hidden shrink-0 items-center gap-3 lg:flex">
+        <div className="ml-auto hidden shrink-0 items-center gap-3 lg:flex">
           {isLoggedIn && user ? (
             <Link href="/account" aria-label={`Your account, ${user.name}`}>
               <Avatar user={user} size={36} />
@@ -73,6 +80,10 @@ function TopNav() {
               </Button>
             </>
           )}
+          <ThemeToggle />
+        </div>
+
+        <div className="ml-auto flex shrink-0 items-center lg:hidden">
           <ThemeToggle />
         </div>
       </div>

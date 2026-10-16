@@ -1,54 +1,44 @@
 "use client";
 
 import Link from "next/link";
-import { useChat } from "@/lib/chat-context";
-import {
-  BookingsIcon,
-  ChatIcon,
-  HomeIcon,
-  ProfileIcon,
-  SearchIcon,
-} from "../icons/icons";
+import { usePathname } from "next/navigation";
+import { CalendarCheck2, Clapperboard, House, Search, UserRound } from "lucide-react";
 
 const tabs = [
-  { href: "/", label: "Home", icon: HomeIcon },
-  { href: "/search", label: "Search", icon: SearchIcon },
-  { href: "/account", label: "Bookings", icon: BookingsIcon },
-  { href: "/#chat", label: "Chat", icon: ChatIcon },
-  { href: "/account", label: "Profile", icon: ProfileIcon },
+  { href: "/", label: "Home", icon: House },
+  { href: "/search", label: "Search", icon: Search },
+  { href: "/reels", label: "Reels", icon: Clapperboard },
+  { href: "/account", label: "Bookings", icon: CalendarCheck2 },
+  { href: "/account", label: "Profile", icon: UserRound },
 ];
 
-const cell = "flex flex-1 flex-col items-center gap-1 text-white/70";
-
 function TabBar() {
-  const { open } = useChat();
+  const pathname = usePathname();
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 flex border-t border-white/10 bg-black/90 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] backdrop-blur lg:hidden">
+    <nav
+      aria-label="Mobile"
+      className="fixed inset-x-0 bottom-0 z-40 flex border-t border-border/60 bg-bg/95 px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] backdrop-blur lg:hidden"
+    >
       {tabs.map((tab) => {
         const Icon = tab.icon;
-        // The chat tab opens the floating widget instead of navigating (U17).
-        if (tab.label === "Chat") {
-          return (
-            <button
-              key={tab.label}
-              type="button"
-              onClick={open}
-              aria-label="Open chat"
-              className={`${cell} hover:text-white`}
-            >
-              <Icon className="h-5 w-5" />
-              <span className="text-[10px] font-medium">{tab.label}</span>
-            </button>
-          );
-        }
+        const active =
+          tab.href === "/"
+            ? pathname === "/"
+            : pathname.startsWith(tab.href);
+        const cell =
+          "flex flex-1 flex-col items-center gap-1 rounded-full py-1.5 text-[10px] font-medium transition-colors";
+        const tone = active
+          ? "text-brand-700 dark:text-brand-300"
+          : "text-ink-soft";
         return (
           <Link
             key={tab.label}
             href={tab.href}
-            className={`${cell} hover:text-white`}
+            aria-current={active ? "page" : undefined}
+            className={`${cell} ${tone} hover:text-brand-700 ${active ? "bg-brand-600/10" : ""}`}
           >
-            <Icon className="h-5 w-5" />
-            <span className="text-[10px] font-medium">{tab.label}</span>
+            <Icon className="h-5 w-5" strokeWidth={active ? 2.2 : 1.8} />
+            <span>{tab.label}</span>
           </Link>
         );
       })}

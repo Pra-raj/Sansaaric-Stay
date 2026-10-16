@@ -1,15 +1,25 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SearchX, SlidersHorizontal, X } from "lucide-react";
 import { FilterPanel, type Filters } from "./FilterPanel";
 import RecommendationCard from "./RecommendationCard";
+import { Select } from "@/components/ui/Select";
 import type { Hotel } from "@/types";
 
 const sortOptions = [
-  { value: "recommended", label: "Sort: Recommended" },
-  { value: "price", label: "Sort: Price (low to high)" },
-  { value: "rating", label: "Sort: Rating" },
+  { value: "recommended", label: "Recommended" },
+  { value: "price", label: "Price: low to high" },
+  { value: "rating", label: "Top rated" },
 ];
+
+const EMPTY_FILTERS: Filters = {
+  location: "",
+  minPrice: "",
+  maxPrice: "",
+  propertyTypes: [],
+  minRating: null,
+};
 
 export function SearchExperience({
   hotels,
@@ -19,14 +29,14 @@ export function SearchExperience({
   initialLocation: string;
 }) {
   const [filters, setFilters] = useState<Filters>({
+    ...EMPTY_FILTERS,
     location: initialLocation,
-    minPrice: "",
-    maxPrice: "",
-    propertyTypes: [],
-    minRating: null,
   });
 
   const [sort, setSort] = useState("recommended");
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const sheetCloseRef = useRef<HTMLButtonElement>(null);
 
   const results = useMemo(() => {
     const min = filters.minPrice ? Number(filters.minPrice) : null;
@@ -65,40 +75,195 @@ export function SearchExperience({
     return filtered;
   }, [filters, hotels, sort]);
 
+  // Bottom sheet: focus the close button on open, return focus on close,
+  // lock page scroll while open, Esc dismisses.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (!sheetOpen) {
+      if (wasOpen.current) triggerRef.current?.focus();
+      wasOpen.current = false;
+      return;
+    }
+    wasOpen.current = true;
+    sheetCloseRef.current?.focus();
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setSheetOpen(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prev;
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sheetOpen]);
+
+  const chips: { key: string; label: string; clear: () => void }[] = [];
+  if (filters.location.trim())
+    chips.push({
+      key: "location",
+      label: filters.location.trim(),
+      clear: () => setFilters({ ...filters, location: "" }),
+    });
+  if (filters.minPrice || filters.maxPrice)
+    chips.push({
+      key: "price",
+      label: `NPR ${filters.minPrice || "0"} - ${filters.maxPrice || "any"}`,
+      clear: () => setFilters({ ...filters, minPrice: "", maxPrice: "" }),
+    });
+  for (const type of filters.propertyTypes)
+    chips.push({
+      key: `type-${type}`,
+      label: type,
+      clear: () =>
+        setFilters({
+          ...filters,
+          propertyTypes: filters.propertyTypes.filter((t) => t !== type),
+        }),
+    });
+  if (filters.minRating !== null)
+    chips.push({
+      key: "rating",
+      label: `${filters.minRating.toFixed(1)}+ rating`,
+      clear: () => setFilters({ ...filters, minRating: null }),
+    });
+
   return (
     <>
-      <div className="mb-6 flex items-center justify-between">
-        <h1 className="text-2xl font-bold">Search stays</h1>
-        <select value={sort} onChange={(event) => setSort(event.target.value)}>
-          {sortOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight md:text-3xl">
+          Search stays
+        </h1>
+        <div className="flex items-center gap-2">
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => setSheetOpen(true)}
+            className="neo-pressed neo-pressable relative flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-medium text-ink md:hidden"
+          >
+            <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            Filters
+            {chips.length > 0 && (
+              <span
+                aria-label={`${chips.length} filters active`}
+                className="tnum flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-600 px-1 text-[11px] font-bold text-white"
+              >
+                {chips.length}
+              </span>
+            )}
+          </button>
+          <Select
+            value={sort}
+            onChange={setSort}
+            options={sortOptions}
+          />
+        </div>
+      </div>
+
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <p className="tnum mr-1 text-sm text-ink-soft">
+          {results.length} {results.length === 1 ? "stay" : "stays"}
+        </p>
+        {chips.map((chip) => (
+          <span
+            key={chip.key}
+            className="neo-pressed flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1.5 text-xs font-semibold text-ink"
+          >
+            {chip.label}
+            <button
+              type="button"
+              onClick={chip.clear}
+              aria-label={`Remove ${chip.label} filter`}
+              className="rounded-full p-0.5 text-ink-soft transition-colors hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </span>
+        ))}
+        {chips.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setFilters(EMPTY_FILTERS)}
+            className="text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300"
+          >
+            Clear all
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col gap-6 md:flex-row">
-        <FilterPanel filters={filters} onChange={setFilters} />
+        <div className="hidden md:block">
+          <FilterPanel filters={filters} onChange={setFilters} />
+        </div>
 
         {results.length > 0 ? (
-          <div className="grid flex-1 grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {results.map((hotel) => (
-              <RecommendationCard key={hotel.id} hotel={hotel} />
+          <div className="grid flex-1 grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {results.map((hotel, i) => (
+              <div
+                key={hotel.id}
+                className="reveal"
+                style={{ "--reveal-delay": `${Math.min(i, 8) * 60}ms` } as React.CSSProperties}
+              >
+                <RecommendationCard hotel={hotel} />
+              </div>
             ))}
           </div>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-border/10 py-20 text-center">
-            <p className=" text-lg font-semibold">
-              No stays match those filters
-            </p>
-            <p className="mt-1 max-w-sm text-sm text-ink-soft">
+          <div className="flex flex-1 flex-col items-center justify-center rounded-card bg-surface/60 px-6 py-20 text-center">
+            <span className="neo-sm flex h-14 w-14 items-center justify-center rounded-full text-ink-soft">
+              <SearchX className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <p className="mt-4 text-lg font-bold">No stays match those filters</p>
+            <p className="mt-1 max-w-sm text-sm leading-relaxed text-ink-soft">
               Try widening your price range, clearing the property type filters,
               or searching a different destination.
             </p>
+            <button
+              type="button"
+              onClick={() => setFilters(EMPTY_FILTERS)}
+              className="btn-primary mt-6 rounded-full bg-brand-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-700"
+            >
+              Clear all filters
+            </button>
           </div>
         )}
       </div>
+
+      {sheetOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-brand-950/50 md:hidden"
+          onClick={() => setSheetOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search filters"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[85dvh] w-full overflow-y-auto rounded-t-modal bg-bg p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <p className="font-display text-lg font-bold">Filters</p>
+              <button
+                ref={sheetCloseRef}
+                type="button"
+                onClick={() => setSheetOpen(false)}
+                aria-label="Close filters"
+                className="neo-sm neo-pressable rounded-full p-2 text-ink"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <FilterPanel filters={filters} onChange={setFilters} />
+            <button
+              type="button"
+              onClick={() => setSheetOpen(false)}
+              className="btn-primary tnum mt-4 w-full rounded-full bg-brand-600 py-3 text-sm font-semibold text-white hover:bg-brand-700"
+            >
+              Show {results.length} {results.length === 1 ? "stay" : "stays"}
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

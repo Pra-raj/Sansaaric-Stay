@@ -73,11 +73,11 @@ export function DocumentUploadPanel({ onUpload, uploading }: DocumentUploadPanel
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
-        className={`flex min-h-[170px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed px-4 py-7 text-center transition-colors focus-within:border-brand-500 ${
-          dragging ? "border-brand-500 bg-brand-50" : "border-border hover:border-ink-soft"
+        className={`neo-pressed flex min-h-[170px] cursor-pointer flex-col items-center justify-center gap-1 rounded-card border-2 border-dashed px-4 py-7 text-center transition-all focus-within:border-brand-500/60 ${
+          dragging ? "!border-brand-500/60" : ""
         } ${uploading ? "pointer-events-none opacity-60" : ""}`}
       >
-        <Upload aria-hidden className="size-6 text-brand-600" />
+        <Upload aria-hidden className="size-6 text-brand-700 dark:text-brand-300" />
         <span className="text-[15px] font-bold">
           {uploading ? "Uploading…" : "Drop files here or click to choose"}
         </span>
@@ -102,7 +102,7 @@ export function DocumentUploadPanel({ onUpload, uploading }: DocumentUploadPanel
           type="button"
           onClick={() => void submit()}
           disabled={uploading || files.length === 0}
-          className="rounded-lg border border-brand-500 bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
+          className="btn-primary rounded-full bg-brand-600 px-5 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
         >
           {uploading ? "Uploading…" : "Upload & Train"}
         </button>

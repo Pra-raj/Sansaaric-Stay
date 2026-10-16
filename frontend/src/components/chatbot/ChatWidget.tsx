@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { MessageCircle, RotateCcw, Send, X } from "lucide-react";
 import ChatBubble from "./ChatBubble";
 import { useChat } from "@/lib/chat-context";
 import { getAccessToken } from "@/lib/auth";
@@ -473,16 +474,16 @@ export function ChatWidget() {
   return (
     <div
       id="chat"
-      className="fixed bottom-20 right-4 z-50 md:bottom-6 md:right-6 "
+      className="fixed bottom-24 right-4 z-50 md:bottom-6 md:right-6"
     >
       {open && (
-        <div className="mb-3 flex h-[420px] w-[320px] flex-col overflow-hidden rounded-card border border-black/10 bg-surface shadow-xl">
-          <div className="flex items-center justify-between border-b border-black/5 px-4 py-3">
+        <div className="neo-raised flex h-[420px] w-[320px] flex-col overflow-hidden rounded-modal">
+          <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
             <div>
-              <p className="text-sm font-semibold">Sansaaric Stay Assistant</p>
+              <p className="font-display text-sm font-bold">Sansaaric Stay Assistant</p>
               <p
                 className={`text-xs ${
-                  online ? "text-emerald-600" : "text-amber-600"
+                  online ? "text-brand-600 dark:text-brand-300" : "text-accent-500"
                 }`}
               >
                 &bull; {online ? "Online" : "Offline"}
@@ -494,16 +495,16 @@ export function ChatWidget() {
                 onClick={startNewChat}
                 aria-label="Start a new chat"
                 title="Start a new chat"
-                className="text-ink-soft hover:text-ink"
+                className="rounded-full p-2 text-ink-soft transition-colors hover:bg-brand-600/10 hover:text-ink"
               >
-                &#8634;
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
                 onClick={close}
                 aria-label="Close chat"
-                className="text-ink-soft hover:text-ink"
+                className="rounded-full p-2 text-ink-soft transition-colors hover:bg-brand-600/10 hover:text-ink"
               >
-                &#10006;
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -515,13 +516,13 @@ export function ChatWidget() {
             <div ref={endRef} />
           </div>
 
-          <div className="flex flex-wrap gap-1.5 border-t border-black/5 px-3 py-2">
+          <div className="flex flex-wrap gap-1.5 border-t border-border/60 px-3 py-2">
             {suggestedQuestions.map((q) => (
               <button
                 key={q}
                 onClick={() => send(q)}
                 disabled={pending}
-                className="rounded-full bg-black/5 px-2.5 py-1 text-[11px] text-ink-soft hover:bg-black/10 disabled:opacity-50"
+                className="neo-pressed rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-soft transition-opacity hover:text-ink disabled:opacity-50"
               >
                 {q}
               </button>
@@ -533,22 +534,24 @@ export function ChatWidget() {
               e.preventDefault();
               send(draft);
             }}
-            className="flex gap-2 border-t border-black/5 p-2.5"
+            className="flex gap-2 border-t border-border/60 p-2.5"
           >
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               disabled={pending}
               placeholder="Ask about a stay..."
-              className="flex-1 rounded-full border border-black/10 px-3.5 py-2 text-sm outline-none focus:border-brand-500 disabled:opacity-50"
+              aria-label="Ask about a stay"
+              className="neo-pressed min-w-0 flex-1 rounded-full px-3.5 py-2 text-sm text-ink outline-none placeholder:text-ink-soft disabled:opacity-50"
             />
 
             <button
               type="submit"
               disabled={pending}
-              className="rounded-full bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
+              aria-label="Send message"
+              className="btn-primary flex items-center justify-center rounded-full bg-brand-600 p-2.5 text-white hover:bg-brand-700 disabled:opacity-50"
             >
-              send
+              <Send className="h-4 w-4" aria-hidden="true" />
             </button>
           </form>
         </div>
@@ -556,10 +559,10 @@ export function ChatWidget() {
       {!open && (
         <button
           onClick={openChat}
-          className="relative flex h-14 w-14 items-center justify-center rounded-full bg-brand-500 text-white shadow-lg hover:bg-brand-600"
+          className="btn-primary relative flex h-14 w-14 items-center justify-center rounded-full bg-brand-600 text-white hover:bg-brand-700"
           aria-label="Open Chat"
         >
-          💬
+          <MessageCircle className="h-6 w-6" aria-hidden="true" />
           {unread > 0 && (
             <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-[11px] font-semibold text-white">
               {unread}

@@ -12,8 +12,8 @@ export function BookingDetailsModal({
 }) {
   return (
     <Modal onClose={onClose}>
-      <div className="rounded-card border border-border/10 bg-surface p-6 shadow-xl">
-        <div className="mb-4 flex items-center gap-2">
+      <div className="neo-raised rounded-modal p-6">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-bold">{booking.hotelName}</h2>
           <Badge tone={statusTone(booking.status)}>{booking.status}</Badge>
         </div>
@@ -39,9 +39,9 @@ function Row({
   mono?: boolean;
 }) {
   return (
-    <div className="flex justify-between border-b border-border/10 pb-2.5 last:border-none">
-      <dt className="text-ink-soft">{label}</dt>
-      <dd className={mono ? "font-mono" : ""}>{value}</dd>
+    <div className="flex justify-between gap-3 border-b border-border/60 pb-2.5 text-ink-soft last:border-none">
+      <dt>{label}</dt>
+      <dd className={`tnum text-ink ${mono ? "font-mono text-[13px]" : ""}`}>{value}</dd>
     </div>
   );
 }

@@ -17,7 +17,7 @@ export default async function SearchPage({
   const hotels = await getHotels();
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-8">
+    <div className="mx-auto max-w-7xl px-4 py-8">
       <SearchExperience hotels={hotels} initialLocation={initialLocation} />
     </div>
   );

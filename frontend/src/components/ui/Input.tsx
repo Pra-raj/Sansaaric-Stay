@@ -17,10 +17,8 @@ function Input({ label, id, className = "", error, ...props }: InputProps) {
       <input
         id={id}
         className={[
-          "w-full min-w-0 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-sm text-ink outline-none",
-          error
-            ? "border-red-500 focus:border-red-500"
-            : "focus:border-brand-500",
+          "neo-pressed w-full min-w-0 rounded-field border-2 border-transparent px-4 py-2.5 text-sm text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60",
+          error ? "border-red-500/70" : "",
           className,
         ].join(" ")}
         {...props}

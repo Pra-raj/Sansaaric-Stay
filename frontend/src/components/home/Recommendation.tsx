@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import { getRecommendations } from "@/lib/api-client";
 import RecommendationCardItem from "../search/RecommendationCard";
 import Link from "next/link";
@@ -6,25 +7,29 @@ async function Recommendation() {
   const hotels = await getRecommendations(4);
 
   return (
-    <section className="bg-surface py-12">
+    <section className="py-16 md:py-20">
       <div className="mx-auto max-w-7xl px-4">
-        <div className="mb-4 flex items-baseline justify-between">
-          <div>
-            <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-[#e86f51]">
-              Handpicked for you
-            </p>
-            <h2 className="text-4xl font-semibold">Top Recommended</h2>
-          </div>
+        <div className="mb-8 flex items-end justify-between gap-4">
+          <h2 className="text-3xl font-bold tracking-tight md:text-4xl">
+            Top recommended
+          </h2>
           <Link
             href="/search"
-            className="text-sm font-semibold text-brand-600 hover:underline"
+            className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
           >
-            View all stays <span aria-hidden="true">→</span>
+            View all stays
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </div>
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {hotels.map((hotel) => (
-            <RecommendationCardItem key={hotel.id} hotel={hotel} />
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          {hotels.map((hotel, i) => (
+            <div
+              key={hotel.id}
+              className="reveal"
+              style={{ "--reveal-delay": `${i * 80}ms` } as React.CSSProperties}
+            >
+              <RecommendationCardItem hotel={hotel} />
+            </div>
           ))}
         </div>
       </div>

@@ -13,10 +13,10 @@ export default function ChatBubble({
         className={[
           "max-w-[80%] whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2 text-sm",
           isUser
-            ? "bg-brand-500 text-white"
+            ? "bg-brand-600 text-white"
             : isError
               ? "border border-red-300 bg-red-50 text-red-700"
-              : "bg-ink/5 text-ink",
+              : "neo-sm text-ink",
         ].join(" ")}
       >
         {text}

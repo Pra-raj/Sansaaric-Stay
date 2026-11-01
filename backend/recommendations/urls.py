@@ -1,3 +1,7 @@
+"""URL routes for the recommendation app.
+
+Same two paths the frontend has always called, plus the tracking intake.
+"""
 from django.urls import path
 
 from . import views
@@ -9,4 +13,5 @@ urlpatterns = [
         views.SimilarHotelListView.as_view(),
         name="recommendation_similar",
     ),
+    path("api/events", views.EventCreateView.as_view(), name="event_create"),
 ]

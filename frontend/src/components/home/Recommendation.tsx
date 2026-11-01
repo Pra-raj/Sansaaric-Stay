@@ -28,7 +28,10 @@ async function Recommendation() {
               className="reveal"
               style={{ "--reveal-delay": `${i * 80}ms` } as React.CSSProperties}
             >
-              <RecommendationCardItem hotel={hotel} />
+              <RecommendationCardItem
+                hotel={hotel}
+                list={hotels.map((h) => h.id).join(",")}
+              />
             </div>
           ))}
         </div>

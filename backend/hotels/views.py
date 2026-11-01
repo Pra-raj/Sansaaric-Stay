@@ -59,7 +59,7 @@ SORT_PRICE = "price"
 MAX_RANK_CLAUSES = 1000
 
 
-def _apply_sort(queryset, sort, user):
+def _apply_sort(queryset, sort, user, query_params=None):
     """Order a hotel queryset.
 
     Recommendation ranking happens here, before pagination, so `count` and page
@@ -67,13 +67,15 @@ def _apply_sort(queryset, sort, user):
     the fact would only shuffle within that page.
     """
     if sort == SORT_RECOMMENDED:
-        from recommendations.serializers import (
-            RecommendationParams,
-            rank_visible_hotels,
-        )
+        # Decision 2026-11-01: the hotels list accepts the same context params
+        # as /api/recommendations (check_in/check_out/guests) and passes them
+        # into ranking; `limit` stays pagination-only for the re-rank path.
+        from recommendations.engines import rank_visible_hotels
+        from recommendations.serializers import RecommendationParams
 
+        context = RecommendationParams.parse_context(query_params or {})
         params = RecommendationParams(
-            limit=None, exclude=set(), check_in=None, check_out=None, guests=None
+            limit=None, exclude=set(), **context
         )
         scored, _hotels = rank_visible_hotels(user, params)
         order = [item.hotel_id for item in scored]
@@ -119,7 +121,9 @@ class HotelListView(APIView):
     )
     def get(self, request):
         queryset = visible_hotel_list(request.user)
-        queryset = _apply_sort(queryset, request.query_params.get("sort"), request.user)
+        queryset = _apply_sort(
+            queryset, request.query_params.get("sort"), request.user, request.query_params
+        )
         return paginated_response(queryset, request, self, HotelSummarySerializer)
 
     @extend_schema(

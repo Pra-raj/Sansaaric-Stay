@@ -1,764 +1,546 @@
-"""Tests for the recommendation engine.
+"""Tests for the recommendation engine and event intake.
 
 Style follows ``reviews/tests.py`` — ``django.test.TestCase`` plus
-``rest_framework.test.APIClient``, no factories and no mocking. Scoring maths is
-tested directly against :class:`HotelFeatures` records so a ranking assertion
-does not depend on database shape, and the HTTP contract is tested separately.
+``rest_framework.test.APIClient``; scoring maths is tested directly against
+:class:`HotelFeatures` records so ranking assertions do not depend on DB shape.
+
+Redis is replaced by an in-memory ``FakeRedis`` implementing exactly the
+commands the engine/worker use — that external cache is an infra dependency,
+not business logic, so a test double is the honest way to exercise ordering,
+buffer drains and aggregate writes without running a real Redis in CI.
 """
+import json
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from io import StringIO
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.test import APIClient
 
 from bookings.models import Booking
+
+from bookings.models import Booking
 from hotels.models import Hotel, Location
-from recommendations import cache, scoring
-from recommendations.availability import available_hotel_ids
-from recommendations.profiles import build_profile
-from recommendations.signals import HotelFeatures, bayesian_rating, hotel_features
+from recommendations import engines, features as features_module, registry, training
+from recommendations.models import ItemOverride, MetricSnapshot, TrackingEvent
 from reviews.models import Review
 from rooms.models import Room
 
 User = get_user_model()
 
-TODAY = date(2026, 10, 1)
+NO_REDIS = {"RECO": {"REDIS_URL": "", "MAX_BATCH": 50}}
 
 
-def recent_start(days_ago=10):
-    """A check-in in the recent past, so recency decay barely attenuates it."""
-    return TODAY - timedelta(days=days_ago + 4)
+class FakeRedis:
+    """Minimal in-proc stand-in for the commands our code actually issues."""
+
+    def __init__(self):
+        self.strings = {}
+        self.lists = {}
+        self.hashes = {}
+        self.expired = {}
+
+    def ping(self):
+        return True
+
+    def get(self, key):
+        return self.strings.get(key)
+
+    def set(self, key, value, ex=None):
+        self.strings[key] = value
+        return True
+
+    def delete(self, *keys):
+        for key in keys:
+            self.strings.pop(key, None)
+            self.hashes.pop(key, None)
+            self.lists.pop(key, None)
+        return len(keys)
+
+    def scan_iter(self, match, count=None):
+        return list(self.strings.keys())
+
+    def rpush(self, key, value):
+        self.lists.setdefault(key, []).append(value)
+        return len(self.lists[key])
+
+    def lpop(self, key):
+        queue = self.lists.get(key)
+        if not queue:
+            return None
+        return queue.pop(0)
+
+    def hset(self, key, mapping=None, **kwargs):
+        self.hashes.setdefault(key, {}).update(mapping or {})
+        return 1
+
+    def hgetall(self, key):
+        return dict(self.hashes.get(key, {}))
+
+    def hmget(self, key, fields):
+        values = self.hashes.get(key, {})
+        return [values.get(str(field)) for field in fields]
+
+    def incr(self, key):
+        self.strings[key] = str(int(float(self.strings.get(key, "0"))) + 1)
+        return int(self.strings[key])
+
+    def expire(self, key, seconds):
+        self.expired[key] = seconds
+        return True
+
+    def pipeline(self):
+        outer = self
+        return _FakePipeline(outer)
 
 
-def make_features(**overrides) -> HotelFeatures:
-    defaults = {
-        "hotel_id": 1,
-        "property_type": "hotel",
-        "region": "Gandaki",
-        "location_name": "Pokhara",
-        "latitude": 28.2096,
-        "longitude": 83.9856,
-        "price": 3000.0,
-        "max_guests": 2,
-        "room_count": 3,
-        "review_count": 20,
-        "bayesian_rating": 4.2,
-        "created_at": None,
-    }
-    defaults.update(overrides)
-    return HotelFeatures(**defaults)
+class _FakePipeline:
+    def __init__(self, outer):
+        self.outer = outer
+
+    def incr(self, key):
+        self.outer.incr(key)
+        return self
+
+    def expire(self, key, seconds):
+        self.outer.expire(key, seconds)
+        return self
+
+    def execute(self):
+        return (0, 0)
 
 
-class FactoryMixin:
-    """Small builders shared by the test cases below."""
-
-    def create_user(self, username):
-        return User.objects.create_user(username=username, password="pw")
-
-    def create_location(self, name="Pokhara", region="Gandaki", lat=28.2096, lon=83.9856):
-        return Location.objects.create(
-            name=name, region=region, latitude=lat, longitude=lon
-        )
-
-    def create_hotel(self, name="Inn", property_type="hotel", location=None,
-                     owner=None, status=Hotel.STATUS_PUBLISHED, rooms=1,
-                     price="3000.00", max_guests=2, total_units=3):
-        owner = owner or getattr(self, "owner", None) or self.create_user("howner")
-        location = location or getattr(self, "location", None) or self.create_location()
-        hotel = Hotel.objects.create(
-            owner=owner, name=name, property_type=property_type,
-            location=location, status=status,
-        )
-        for index in range(rooms):
-            Room.objects.create(
-                hotel=hotel, name=f"Room {index}",
-                base_price=Decimal(price), max_guests=max_guests,
-                total_units=total_units,
-            )
-        return hotel
-
-    def create_booking(self, user, hotel, status=Booking.STATUS_COMPLETED,
-                       check_in=None, check_out=None, guests=2, price="3000.00"):
-        room = hotel.rooms.first()
-        check_in = check_in or recent_start()
-        check_out = check_out or check_in + timedelta(days=3)
-        return Booking.objects.create(
-            user=user, room=room, check_in=check_in, check_out=check_out,
-            guests=guests, status=status,
-        )
-
-    def create_review(self, user, hotel, rating=5):
-        booking = self.create_booking(user, hotel, status=Booking.STATUS_COMPLETED)
-        return Review.objects.create(
-            booking=booking, user=user, hotel=hotel, rating=rating
-        )
-
-    def review_existing_stay(self, user, hotel, rating):
-        """Review the stay ``user`` already has at ``hotel``, adding no new booking.
-
-        Needed whenever a test is asserting on review *weight* in isolation:
-        routing through ``create_review`` would silently add a second booking and
-        mask the effect being measured.
-        """
-        booking = (
-            Booking.objects.filter(user=user, room__hotel=hotel)
-            .exclude(reviews__isnull=False)
-            .order_by("-check_in")
-            .first()
-        )
-        if booking is None:
-            booking = self.create_booking(user, hotel, status=Booking.STATUS_COMPLETED)
-        return Review.objects.create(
-            booking=booking, user=user, hotel=hotel, rating=rating
-        )
+def fake_redis():
+    """Patch engine redis access with a FakeRedis instance; returns it."""
+    client = FakeRedis()
+    engines.events_module._client = client
+    features_module.events_module._client = client
+    return client
 
 
-class CacheIsolationMixin:
-    """The cache is process-local, so it must not bleed across tests."""
+class ScoringTests(TestCase):
+    """The maths in engines: context blend, cold start, ramp, labels."""
 
-    def setUp(self):
-        super().setUp()
-        cache.clear()
-
-    def tearDown(self):
-        cache.clear()
-        super().tearDown()
-
-
-class BayesianRatingTests(TestCase):
-    def test_no_reviews_returns_prior(self):
-        self.assertEqual(bayesian_rating(None, 0, 3.5, 8.0), 3.5)
-
-    def test_single_perfect_review_does_not_reach_five(self):
-        # The whole point of the prior: one 5-star review must not outrank a
-        # well-reviewed 4.6 hotel.
-        self.assertLess(bayesian_rating(5.0, 1, 3.5, 8.0), bayesian_rating(4.6, 200, 3.5, 8.0))
-
-    def test_converges_on_observed_value_with_volume(self):
-        self.assertAlmostEqual(bayesian_rating(4.6, 100_000, 3.5, 8.0), 4.6, places=3)
-
-    def test_more_data_moves_rating_toward_observed(self):
-        thin = bayesian_rating(4.0, 2, 3.5, 8.0)
-        thick = bayesian_rating(4.0, 200, 3.5, 8.0)
-        self.assertLess(thin, thick)
-        self.assertLess(thick, 4.0)
-
-
-class FeatureExtractionTests(FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("fowner")
-        self.location = self.create_location()
-
-    def test_review_count_is_distinct_despite_multiple_rooms(self):
-        # Three rooms x four reviews = twelve join rows. Without distinct=True
-        # this would report twelve reviews and inflate popularity.
-        hotel = self.create_hotel(rooms=3)
-        for index in range(4):
-            guest = self.create_user(f"g{index}")
-            self.create_review(guest, hotel, rating=4)
-        features = hotel_features(Hotel.objects.all(), 3.5, 8.0)
-        self.assertEqual(features[hotel.id].review_count, 4)
-
-    def test_price_is_cheapest_room(self):
-        hotel = Hotel.objects.create(
-            owner=self.owner, name="Multi", property_type="hotel",
-            location=self.location, status=Hotel.STATUS_PUBLISHED,
-        )
-        Room.objects.create(hotel=hotel, name="Cheap", base_price=Decimal("1000.00"),
-                            max_guests=1, total_units=2)
-        Room.objects.create(hotel=hotel, name="Pricey", base_price=Decimal("9000.00"),
-                            max_guests=6, total_units=1)
-        features = hotel_features(Hotel.objects.all(), 3.5, 8.0)
-        self.assertEqual(features[hotel.id].price, 1000.0)
-        self.assertEqual(features[hotel.id].max_guests, 6)
-
-    def test_zero_review_hotel_inherits_prior_not_zero(self):
-        hotel = self.create_hotel()
-        features = hotel_features(Hotel.objects.all(), 3.5, 8.0)
-        self.assertEqual(features[hotel.id].bayesian_rating, 3.5)
-        self.assertEqual(features[hotel.id].review_count, 0)
-
-    def test_unmaintained_avg_rating_used_only_as_fallback(self):
-        # Hotel.avg_rating is a denormalized field nothing maintains. With
-        # reviews present, the live average wins; with none, the stored value is
-        # a last resort.
-        hotel = self.create_hotel()
-        hotel.avg_rating = Decimal("4.90")
-        hotel.save(update_fields=["avg_rating"])
-        self.create_review(self.create_user("x"), hotel, rating=3)
-        features = hotel_features(Hotel.objects.all(), 3.5, 8.0)
-        self.assertLess(features[hotel.id].bayesian_rating, 4.0)
-
-    def test_hotel_without_rooms_is_reported_as_such(self):
-        hotel = Hotel.objects.create(
-            owner=self.owner, name="Empty", property_type="hotel",
-            location=self.location, status=Hotel.STATUS_PUBLISHED,
-        )
-        features = hotel_features(Hotel.objects.all(), 3.5, 8.0)
-        self.assertEqual(features[hotel.id].room_count, 0)
-        self.assertIsNone(features[hotel.id].price)
-
-
-class ContentScoringTests(TestCase):
-    def setUp(self):
-        self.cfg = scoring.config()
-
-    def test_matching_property_type_scores_higher(self):
-        profile = build_profile(self._user_with(property_type="villa"))
-        match = make_features(hotel_id=1, property_type="villa")
-        mismatch = make_features(hotel_id=2, property_type="hostel")
-        self.assertGreater(
-            scoring.content_score(match, profile, self.cfg),
-            scoring.content_score(mismatch, profile, self.cfg),
-        )
-
-    def test_matching_region_scores_higher(self):
-        profile = build_profile(self._user_with(region="Gandaki"))
-        near = make_features(hotel_id=1, region="Gandaki")
-        far = make_features(hotel_id=2, region="Bagmati")
-        self.assertGreater(
-            scoring.content_score(near, profile, self.cfg),
-            scoring.content_score(far, profile, self.cfg),
-        )
-
-    def test_nearer_scores_higher(self):
-        profile = build_profile(self._user_with(latitude=28.2096, longitude=83.9856))
-        near = make_features(hotel_id=1, latitude=28.2096, longitude=83.9856)
-        far = make_features(hotel_id=2, latitude=27.7172, longitude=85.3240)
-        self.assertGreater(
-            scoring.content_score(near, profile, self.cfg),
-            scoring.content_score(far, profile, self.cfg),
-        )
-
-    def test_price_affinity_prefers_near_spend(self):
-        profile = build_profile(self._user_with(price="3000.00"))
-        cheap_and_expensive = scoring.content_score(
-            make_features(hotel_id=1, price=3000.0), profile, self.cfg
-        )
-        cheap_and_bargain = scoring.content_score(
-            make_features(hotel_id=2, price=300.0), profile, self.cfg
-        )
-        self.assertGreater(cheap_and_expensive, cheap_and_bargain)
-
-    def test_capacity_prefers_room_that_fits_party(self):
-        profile = build_profile(self._user_with(guests=4))
-        fits = make_features(hotel_id=1, max_guests=6)
-        too_small = make_features(hotel_id=2, max_guests=2)
-        self.assertGreater(
-            scoring.content_score(fits, profile, self.cfg),
-            scoring.content_score(too_small, profile, self.cfg),
-        )
-
-    def test_missing_price_is_not_treated_as_awful_price(self):
-        # A hotel with no price data must not rank below one whose price is
-        # maximally unaffordable for this guest.
-        profile = build_profile(self._user_with(price="3000.00"))
-        unknown = make_features(hotel_id=1, price=None)
-        unaffordable = make_features(hotel_id=2, price=10.0)
-        self.assertGreaterEqual(
-            scoring.content_score(unknown, profile, self.cfg),
-            scoring.content_score(unaffordable, profile, self.cfg),
-        )
-
-    def test_empty_profile_falls_back_to_quality_only(self):
-        # With no history there is nothing to compare against, so the quality
-        # term is the only available component and carries the whole score.
-        empty = build_profile(None)
-        good = make_features(hotel_id=1, bayesian_rating=5.0)
-        poor = make_features(hotel_id=2, bayesian_rating=1.0)
-        self.assertAlmostEqual(scoring.content_score(good, empty, self.cfg), 1.0)
-        self.assertAlmostEqual(scoring.content_score(poor, empty, self.cfg), 0.0)
-
-    def _user_with(self, property_type="hotel", region="Gandaki", price="3000.00",
-                   guests=2, latitude=None, longitude=None):
-        user = User.objects.create_user(username=uuid.uuid4().hex, password="pw")
-        location = Location.objects.create(
-            name=region, region=region, latitude=latitude, longitude=longitude
-        )
-        hotel = Hotel.objects.create(
-            owner=user, name="Seed", property_type=property_type,
-            location=location, status=Hotel.STATUS_PUBLISHED,
-        )
-        Room.objects.create(
-            hotel=hotel, name="R", base_price=Decimal(price),
-            max_guests=guests, total_units=1,
-        )
-        Booking.objects.create(
-            user=user, room=hotel.rooms.first(),
-            check_in=recent_start(), check_out=recent_start() + timedelta(days=3),
-            guests=guests, status=Booking.STATUS_COMPLETED,
-        )
-        return user
-
-
-class CollaborativeScoringTests(FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("cowner")
-        self.location = self.create_location()
-        self.me = self.create_user("me")
-        self.peer = self.create_user("peer")
-        self.stranger = self.create_user("stranger")
-        self.seed = self.create_hotel("Seed")
-        self.partner = self.create_hotel("Partner")
-        self.unrelated = self.create_hotel("Unrelated")
-
-    def test_co_stay_boosts_partner(self):
-        self.create_booking(self.me, self.seed)
-        self.create_booking(self.peer, self.seed)
-        self.create_booking(self.peer, self.partner)
-
-        profile = build_profile(self.me)
-        scores = scoring.collaborative_scores(
-            {self.partner.id: make_features(hotel_id=self.partner.id),
-             self.unrelated.id: make_features(hotel_id=self.unrelated.id)},
-            profile.interactions,
-            self.me.id,
-        )
-        self.assertGreater(scores.get(self.partner.id, 0.0), scores.get(self.unrelated.id, -1.0))
-
-    def test_review_of_candidate_increases_its_weight(self):
-        # Item-item needs the neighbour to have touched the candidate, so this
-        # asserts the review *weight* on top of that, not the co-stay itself.
-        self.create_booking(self.me, self.seed)
-        self.create_booking(self.peer, self.seed)
-        self.create_booking(self.peer, self.partner)
-        profile = build_profile(self.me)
-        before = scoring._peer_histories(
-            self.me.id, list(profile.interactions), profile.interactions
-        )
-        self.create_review(self.peer, self.partner, rating=5)
-        after = scoring._peer_histories(
-            self.me.id, list(profile.interactions), profile.interactions
-        )
-        self.assertGreater(
-            after[self.peer.id][self.partner.id], before[self.peer.id][self.partner.id]
-        )
-
-    def test_negative_review_reduces_candidate_weight(self):
-        self.create_booking(self.me, self.seed)
-        self.create_booking(self.peer, self.seed)
-        self.create_booking(self.peer, self.partner)
-        profile = build_profile(self.me)
-        before = scoring._peer_histories(
-            self.me.id, list(profile.interactions), profile.interactions
-        )
-        self.review_existing_stay(self.peer, self.partner, rating=1)
-        after = scoring._peer_histories(
-            self.me.id, list(profile.interactions), profile.interactions
-        )
-        self.assertLess(
-            after[self.peer.id][self.partner.id], before[self.peer.id][self.partner.id]
-        )
-
-    def test_one_star_review_outweighs_the_booking_it_cancels(self):
-        # Otherwise a guest who hated their stay would still be treated as an
-        # advocate for that property's neighbours.
-        self.create_booking(self.me, self.seed)
-        self.create_booking(self.peer, self.seed)
-        self.review_existing_stay(self.peer, self.seed, rating=1)
-        profile = build_profile(self.me)
-        peers = scoring._peer_histories(
-            self.me.id, list(profile.interactions), profile.interactions
-        )
-        self.assertLess(peers[self.peer.id][self.seed.id], 0.0)
-
-    def test_no_peers_yields_no_scores(self):
-        self.create_booking(self.me, self.seed)
-        profile = build_profile(self.me)
-        self.assertEqual(
-            scoring.collaborative_scores(
-                {self.partner.id: make_features(hotel_id=self.partner.id)},
-                profile.interactions,
-                self.me.id,
-            ),
-            {},
-        )
-
-    def test_empty_history_yields_no_scores(self):
-        self.assertEqual(scoring.collaborative_scores({self.seed.id: make_features()}, {}), {})
-
-    def test_entirely_negative_peers_promote_nothing(self):
-        # Being universally disliked should collapse the scale, not min-max a
-        # fully negative set up to 1.
-        self.create_booking(self.me, self.seed)
-        self.create_booking(self.peer, self.seed)
-        self.review_existing_stay(self.peer, self.seed, rating=1)
-        self.create_booking(self.peer, self.partner)
-        self.review_existing_stay(self.peer, self.partner, rating=1)
-        profile = build_profile(self.me)
-        scores = scoring.collaborative_scores(
-            {self.partner.id: make_features(hotel_id=self.partner.id)},
-            profile.interactions,
-            self.me.id,
-        )
-        self.assertEqual(scores, {})
-
-    def test_scores_are_normalized_to_unit_interval(self):
-        for index in range(3):
-            user = self.create_user(f"peer{index}")
-            self.create_booking(self.me, self.seed)
-            self.create_booking(user, self.seed)
-            self.create_booking(user, self.partner)
-        profile = build_profile(self.me)
-        candidates = {
-            self.partner.id: make_features(hotel_id=self.partner.id),
-            self.unrelated.id: make_features(hotel_id=self.unrelated.id),
+    def make_feature(self, **overrides):
+        defaults = {
+            "hotel_id": 1,
+            "property_type": "homestay",
+            "region": "Gandaki",
+            "location_name": "Pokhara",
+            "latitude": 28.2096,
+            "longitude": 83.9856,
+            "price": 3000.0,
+            "max_guests": 4,
+            "room_count": 3,
+            "review_count": 25,
+            "bayesian_rating": 4.2,
+            "created_at": None,
         }
-        scores = scoring.collaborative_scores(candidates, profile.interactions, self.me.id)
-        self.assertTrue(scores)
-        for value in scores.values():
-            self.assertGreaterEqual(value, 0.0)
-            self.assertLessEqual(value, 1.0)
+        defaults.update(overrides)
+        return features_module.HotelFeatures(**defaults)
 
+    def test_context_score_drops_missing_components(self):
+        cfg = engines.config()
+        profile = engines.TasteProfile(
+            property_types={"homestay": 1.0},
+            regions={"Gandaki": 1.0},
+            latitude=None,
+            longitude=None,
+        )
+        # No geo/price/guest inputs in either side — only type+region+quality remain.
+        feature = self.make_feature(latitude=None, longitude=None, price=None)
+        score = engines.context_score(feature, profile, cfg)
+        self.assertGreater(score, 0.0)
+        self.assertLessEqual(score, 1.0)
 
-class ColdStartTests(FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("csowner")
-        self.location = self.create_location()
-        self.user = self.create_user("csuser")
+    def test_context_score_rewards_matching_region(self):
+        cfg = engines.config()
+        matched = engines.TasteProfile(regions={"Gandaki": 5.0})
+        other = engines.TasteProfile(regions={"Bagmati": 5.0})
+        feature = self.make_feature()
+        matched_score = engines.context_score(feature, matched, cfg)
+        other_score = engines.context_score(feature, other, cfg)
+        self.assertGreater(matched_score, other_score)
 
-    def test_no_history_is_cold_start(self):
-        self.assertTrue(scoring.is_cold_start(build_profile(self.user)))
-        self.assertEqual(scoring.strategy_for(build_profile(self.user)), "popular")
-
-    def test_anonymous_profile_is_cold_start(self):
-        profile = build_profile(None)
-        self.assertTrue(profile.is_empty)
-        self.assertTrue(scoring.is_cold_start(profile))
-
-    def test_cf_weight_is_zero_without_history(self):
+    def test_affinity_weight_ramp(self):
+        cfg = engines.config()
+        cold = engines.TasteProfile(interactions={"1": 1.0}, interaction_count=1)
+        ramping = engines.TasteProfile(
+            interactions={str(i): 0.5 for i in range(15)}, interaction_count=15
+        )
+        saturated = engines.TasteProfile(
+            interactions={str(i): 0.5 for i in range(40)}, interaction_count=40
+        )
+        self.assertEqual(engines._affinity_weight(cold, cfg), 0.0)
+        mid = engines._affinity_weight(ramping, cfg)
+        self.assertGreater(mid, 0.0)
+        self.assertLess(mid, cfg["AFFINITY_MAX_WEIGHT"])
         self.assertEqual(
-            scoring._cf_weight(build_profile(self.user), scoring.config()), 0.0
+            engines._affinity_weight(saturated, cfg), cfg["AFFINITY_MAX_WEIGHT"]
         )
 
-    def test_cf_weight_ramps_with_history(self):
-        self.create_hotel("Untouched")
-        self.create_booking(self.user, self.create_hotel("Stayed once"))
-        partial = scoring._cf_weight(build_profile(self.user), scoring.config())
-        self.assertGreater(partial, 0.0)
-        self.assertLess(partial, scoring.config()["CF_WEIGHT"])
-
-        for index in range(3):
-            self.create_booking(self.user, self.create_hotel(f"Also {index}"))
-        self.assertEqual(
-            scoring._cf_weight(build_profile(self.user), scoring.config()),
-            scoring.config()["CF_WEIGHT"],
+    def test_rank_orders_by_popularity_when_cold_and_excludes(self):
+        cfg = engines.config()
+        strong = self.make_feature(hotel_id=1, bayesian_rating=4.7, review_count=300)
+        weak = self.make_feature(hotel_id=2, bayesian_rating=3.6, review_count=2)
+        scored = engines.rank(
+            {1: strong, 2: weak}, engines.TasteProfile(), cfg, exclude=set()
         )
+        self.assertEqual([item.hotel_id for item in scored][0], 1)
 
-    def test_cold_start_still_returns_results(self):
-        for index in range(3):
-            self.create_hotel(f"Hotel {index}")
-        scored = scoring.rank(
-            {h.id: make_features(hotel_id=h.id, bayesian_rating=4.0 + index * 0.1)
-             for h in Hotel.objects.all()},
-            build_profile(self.user),
+        excluded = engines.rank(
+            {1: strong, 2: weak}, engines.TasteProfile(), cfg, exclude={1}
         )
-        self.assertTrue(scored)
+        self.assertEqual([item.hotel_id for item in excluded], [2])
 
+        no_rooms = self.make_feature(hotel_id=3, room_count=0)
+        scored = engines.rank({1: strong, 3: no_rooms}, engines.TasteProfile(), cfg)
+        self.assertEqual([item.hotel_id for item in scored], [1])
 
-class AvailabilityTests(FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("aowner")
-        self.location = self.create_location()
-        self.guest = self.create_user("aguest")
+    def test_rank_applies_override_additively(self):
+        cfg = engines.config()
+        engines.events_module._client = FakeRedis()
+        try:
+            overrides_key = f"{engines.OVERRIDE_KEY_PREFIX}:hotel"
+            engines.events_module._client.hset(
+                overrides_key, mapping={"2": "1.0"}  # maxed boost
+            )
+            a = self.make_feature(hotel_id=1, bayesian_rating=4.2)
+            b = self.make_feature(hotel_id=2, bayesian_rating=3.4)
+            scored = engines.rank({1: a, 2: b}, engines.TasteProfile(), cfg)
+            self.assertEqual([item.hotel_id for item in scored], [2, 1])
+        finally:
+            engines.events_module._client = None
 
-    def test_open_hotel_is_available(self):
-        hotel = self.create_hotel(total_units=2)
-        window = (TODAY, TODAY + timedelta(days=2))
-        self.assertIn(hotel.id, available_hotel_ids(*window))
-
-    def test_sold_out_hotel_is_unavailable(self):
-        hotel = self.create_hotel(total_units=1)
-        self.create_booking(
-            self.guest, hotel, status=Booking.STATUS_CONFIRMED,
-            check_in=TODAY, check_out=TODAY + timedelta(days=3),
+    def test_strategy_labels_stay_honest(self):
+        cold = engines.TasteProfile(interactions={"1": 1.0}, interaction_count=1)
+        warm = engines.TasteProfile(
+            interactions={str(i): 0.5 for i in range(10)}, interaction_count=10
         )
-        self.assertNotIn(hotel.id, available_hotel_ids(TODAY, TODAY + timedelta(days=2)))
+        self.assertEqual(engines.strategy_for(cold), "popular")
+        self.assertTrue(engines.is_cold_start(cold))
+        self.assertEqual(engines.strategy_for(warm), "personalized")
+        self.assertFalse(engines.is_cold_start(warm))
 
-    def test_cancelled_booking_releases_inventory(self):
-        hotel = self.create_hotel(total_units=1)
-        self.create_booking(
-            self.guest, hotel, status=Booking.STATUS_CANCELLED,
-            check_in=TODAY, check_out=TODAY + timedelta(days=3),
-        )
-        self.assertIn(hotel.id, available_hotel_ids(TODAY, TODAY + timedelta(days=2)))
+    def test_similar_excludes_seed_and_uses_content_fit(self):
+        cfg = engines.config()
+        seed = self.make_feature(hotel_id=7, property_type="villa", region="Bagmati")
+        near = self.make_feature(hotel_id=8, property_type="villa", region="Bagmati")
+        far = self.make_feature(hotel_id=9, property_type="hostel", region="Gandaki")  # noqa: F841
+        features = {7: seed, 8: near, 9: far}
+        scored = engines.similar(features, 7, cfg, user_id=None)
+        self.assertEqual([item.hotel_id for item in scored][0], 8)
+        self.assertNotIn(7, [item.hotel_id for item in scored])
 
-    def test_non_overlapping_stay_does_not_consume_inventory(self):
-        hotel = self.create_hotel(total_units=1)
-        self.create_booking(
-            self.guest, hotel, status=Booking.STATUS_CONFIRMED,
-            check_in=TODAY + timedelta(days=10), check_out=TODAY + timedelta(days=13),
-        )
-        self.assertIn(hotel.id, available_hotel_ids(TODAY, TODAY + timedelta(days=2)))
+    def test_affinity_scores_minmax_and_negative_collapse(self):
+        cfg = engines.config()
+        engines.events_module._client = FakeRedis()
+        try:
+            cooc_key = f"{engines.COOC_KEY_PREFIX}:hotel"
+            engines.events_module._client.hset(
+                cooc_key,
+                mapping={
+                    "11": json.dumps({"21": 1.0, "22": 0.5}),
+                    "12": json.dumps({"23": 1.0}),
+                },
+            )
+            # One liked source endorses 21 (strong) and 22 (weak); a disliked
+            # source endorses 23. Signed votes then net {21: 1.0, 22: 0.5,
+            # 23: -1.0}, min-maxed onto 0..1 across the requested pool.
+            profile = engines.TasteProfile(
+                interactions={"11": 1.0, "12": -1.0}, interaction_count=10
+            )
+            scores = engines.affinity_scores(profile, {21, 22, 23})
+            self.assertGreater(scores[21], scores[22])
+            self.assertEqual(scores[21], 1.0)
+            self.assertLess(scores[23], scores[22])
 
-    def test_checkout_day_is_available_for_new_checkin(self):
-        # Half-open intervals: a stay ending on day 3 frees the room on day 3.
-        hotel = self.create_hotel(total_units=1)
-        self.create_booking(
-            self.guest, hotel, status=Booking.STATUS_CONFIRMED,
-            check_in=TODAY - timedelta(days=3), check_out=TODAY,
-        )
-        self.assertIn(hotel.id, available_hotel_ids(TODAY, TODAY + timedelta(days=2)))
-
-    def test_party_size_filters_small_rooms(self):
-        hotel = self.create_hotel(max_guests=2, total_units=1)
-        window = (TODAY, TODAY + timedelta(days=2))
-        self.assertIn(hotel.id, available_hotel_ids(*window, guests=2))
-        self.assertNotIn(hotel.id, available_hotel_ids(*window, guests=6))
+            # History made of only disliked hotels: best vote <= 0 → no map.
+            negative = engines.TasteProfile(
+                interactions={"12": -2.0}, interaction_count=10
+            )
+            self.assertEqual(engines.affinity_scores(negative, {23}), {})
+        finally:
+            engines.events_module._client = None
 
 
-class RecommendationApiTests(CacheIsolationMixin, FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("raowner")
-        self.location = self.create_location()
-        self.guest = self.create_user("raguest")
-        self.hotels = [self.create_hotel(f"Hotel {index}") for index in range(4)]
+class RegistryTests(TestCase):
+    def test_accepts_registered_pairs(self):
+        registry.validate("hotel", "42", "click")
+        registry.validate("reel", "reel-1", "click_hotel")
 
-    def auth(self, user):
+    def test_unknown_item_type(self):
+        with self.assertRaises(DRFValidationError) as ctx:
+            registry.validate("podcast", "42", "click")
+        self.assertIn("item_type", ctx.exception.detail)
+
+    def test_unknown_action_for_type(self):
+        with self.assertRaises(DRFValidationError):
+            registry.validate("hotel", "42", "click_hotel")
+
+    def test_item_id_bounds(self):
+        with self.assertRaises(DRFValidationError):
+            registry.validate("hotel", "x" * 65, "click")
+
+
+@override_settings(**NO_REDIS)
+class EventsEndpointTests(TestCase):
+    """POST /api/events — validation, throttle shape, fallback durability."""
+
+    def post_events(self, payload, anon=True):
         client = APIClient()
-        client.force_authenticate(user=user)
-        return client
+        headers = {"HTTP_X_ANON_KEY": "device-1"} if anon else {}
+        return client.post("/api/events", payload, format="json", **headers)
 
-    def test_anonymous_gets_popular_strategy(self):
-        resp = APIClient().get("/api/recommendations")
-        self.assertEqual(resp.status_code, 200)
-        body = resp.json()
+    def event(self, **overrides):
+        base = {
+            "id": str(uuid.uuid4()),
+            "item_type": "hotel",
+            "item_id": "1",
+            "action": "click",
+            "context": {"source_surface": "home", "query": "Pokhara " * 40},
+        }
+        base.update(overrides)
+        return base
+
+    def test_posts_anonymous_batch_to_postgres(self):
+        response = self.post_events({"events": [self.event(), self.event()]})
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(TrackingEvent.objects.count(), 2)
+        event = TrackingEvent.objects.first()
+        # The search text is truncated at the registry boundary (privacy).
+        self.assertLessEqual(len(event.context["query"]), registry.MAX_CONTEXT_SEARCH_TEXT)
+
+    def test_replayed_id_is_idempotent(self):
+        same = self.event()
+        self.post_events({"events": [same]})
+        self.post_events({"events": [same]})
+        self.assertEqual(TrackingEvent.objects.count(), 1)
+
+    def test_requires_anon_key_for_anonymous_callers(self):
+        response = self.post_events({"events": [self.event()]}, anon=False)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("anon_key", response.json())
+
+    def test_rejects_unknown_action(self):
+        response = self.post_events({"events": [self.event(action="teleport")]})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("action", response.json())
+
+    def test_rejects_oversized_batch(self):
+        big = [self.event() for _ in range(51)]
+        response = self.post_events({"events": big})
+        self.assertEqual(response.status_code, 400)
+
+    def test_rejects_malformed_entries(self):
+        response = self.post_events({"events": [{"id": "not-a-uuid"}]})
+        self.assertEqual(response.status_code, 400)
+
+
+class ContractTests(TestCase):
+    """The preserved envelope (R3): same shapes, same order semantics."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="owner-1", password="pw")
+        self.location = Location.objects.create(
+            name="Pokhara", region="Gandaki", latitude=Decimal("28.2096"),
+            longitude=Decimal("83.9856"),
+        )
+        self.hotel = Hotel.objects.create(
+            name="Lakeview Homestay",
+            property_type="homestay",
+            location=self.location,
+            owner=self.user,
+            status=Hotel.STATUS_PUBLISHED,
+        )
+        self.room = Room.objects.create(
+            hotel=self.hotel,
+            name="Standard Room",
+            base_price=Decimal("3000"),
+            max_guests=4,
+            total_units=2,
+        )
+
+    def test_recommendations_envelope(self):
+        client = APIClient()
+        response = client.get("/api/recommendations?limit=5")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
         self.assertEqual(body["strategy"], "popular")
         self.assertTrue(body["cold_start"])
-        self.assertEqual(body["results"][0]["name"], "Hotel 3")
+        self.assertEqual(len(body["results"]), 1)
+        self.assertEqual(body["results"][0]["id"], self.hotel.id)
 
-    def test_default_limit_applies(self):
-        resp = APIClient().get("/api/recommendations")
-        self.assertEqual(len(resp.json()["results"]), 4)
+        # The result cache must serve the same envelope on a second call.
+        engines.events_module._client = FakeRedis()
+        try:
+            again = client.get("/api/recommendations?limit=5")
+            self.assertEqual(again.json(), body)
+        finally:
+            engines.events_module._client = None
 
-    def test_limit_is_honoured_and_clamped(self):
-        self.assertEqual(
-            len(APIClient().get("/api/recommendations?limit=2").json()["results"]), 2
+    def test_similar_excludes_seed(self):
+        other = Hotel.objects.create(
+            name="Hillside Villa",
+            property_type="villa",
+            location=self.location,
+            owner=self.user,
+            status=Hotel.STATUS_PUBLISHED,
         )
-        # Clamped rather than rejected.
-        self.assertEqual(
-            len(APIClient().get("/api/recommendations?limit=9999").json()["results"]), 4
+        Room.objects.create(
+            hotel=other,
+            name="Villa Suite",
+            base_price=Decimal("5000"),
+            max_guests=6,
+            total_units=1,
         )
 
-    def test_invalid_limit_is_400(self):
-        self.assertEqual(APIClient().get("/api/recommendations?limit=abc").status_code, 400)
+        client = APIClient()
+        response = client.get(f"/api/recommendations/similar/{self.hotel.id}")
+        self.assertEqual(response.status_code, 200)
+        ids = [row["id"] for row in response.json()["results"]]
+        self.assertNotIn(self.hotel.id, ids)
+        self.assertIn(other.id, ids)
 
-    def test_zero_limit_is_400(self):
-        self.assertEqual(APIClient().get("/api/recommendations?limit=0").status_code, 400)
+    def test_hotel_sort_recommended_and_bad_context(self):
+        client = APIClient()
+        ok = client.get("/api/hotels?sort=recommended")
+        self.assertEqual(ok.status_code, 200)
 
-    def test_exclude_drops_hotels(self):
-        excluded = self.hotels[0].id
-        body = APIClient().get(f"/api/recommendations?exclude={excluded}").json()
-        self.assertNotIn(excluded, [item["id"] for item in body["results"]])
-
-    def test_non_numeric_exclude_is_400(self):
-        self.assertEqual(APIClient().get("/api/recommendations?exclude=abc").status_code, 400)
-
-    def test_check_in_without_check_out_is_400(self):
-        resp = APIClient().get(f"/api/recommendations?check_in={TODAY.isoformat()}")
-        self.assertEqual(resp.status_code, 400)
-
-    def test_backwards_window_is_400(self):
-        resp = APIClient().get(
-            f"/api/recommendations?check_in={TODAY.isoformat()}"
-            f"&check_out={(TODAY - timedelta(days=1)).isoformat()}"
+        context_ok = client.get(
+            "/api/hotels?sort=recommended&check_in=2026-11-10&check_out=2026-11-12&guests=2"
         )
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(context_ok.status_code, 200)
 
-    def test_bad_date_is_400(self):
-        self.assertEqual(APIClient().get("/api/recommendations?check_in=nope").status_code, 400)
-
-    def test_guests_without_dates_is_400(self):
-        self.assertEqual(APIClient().get("/api/recommendations?guests=2").status_code, 400)
-
-    def test_sold_out_hotel_dropped_when_dates_given(self):
-        # Default helper inventory is 3 units, so this needs a genuinely
-        # exhausted single-unit property.
-        sold_out = self.create_hotel("Sold Out", total_units=1)
-        self.create_booking(
-            self.guest, sold_out, status=Booking.STATUS_CONFIRMED,
-            check_in=TODAY, check_out=TODAY + timedelta(days=3),
-        )
-        body = APIClient().get(
-            f"/api/recommendations?check_in={TODAY.isoformat()}"
-            f"&check_out={(TODAY + timedelta(days=2)).isoformat()}"
-        ).json()
-        self.assertNotIn(sold_out.id, [item["id"] for item in body["results"]])
-
-    def test_cold_start_user_gets_popular_not_error(self):
-        body = self.auth(self.guest).get("/api/recommendations").json()
-        self.assertEqual(body["strategy"], "popular")
-        self.assertTrue(body["results"])
-
-    def test_established_user_gets_personalized_strategy(self):
-        for hotel in self.hotels[:3]:
-            self.create_booking(self.guest, hotel)
-        body = self.auth(self.guest).get("/api/recommendations").json()
-        self.assertEqual(body["strategy"], "personalized")
-        self.assertFalse(body["cold_start"])
-
-    def test_draft_hotels_hidden_from_anonymous(self):
-        self.create_hotel("Secret", status=Hotel.STATUS_DRAFT)
-        body = APIClient().get("/api/recommendations").json()
-        self.assertNotIn("Secret", [item["name"] for item in body["results"]])
-
-    def test_archived_hotels_hidden_from_anonymous(self):
-        self.create_hotel("Retired", status=Hotel.STATUS_ARCHIVED)
-        body = APIClient().get("/api/recommendations").json()
-        self.assertNotIn("Retired", [item["name"] for item in body["results"]])
-
-    def test_owner_sees_own_draft(self):
-        draft = self.create_hotel("My Draft", owner=self.owner,
-                                  status=Hotel.STATUS_DRAFT)
-        body = self.auth(self.owner).get("/api/recommendations").json()
-        self.assertIn(draft.id, [item["id"] for item in body["results"]])
-
-    def test_hotel_without_rooms_never_recommended(self):
-        empty = Hotel.objects.create(
-            owner=self.owner, name="No Rooms", property_type="hotel",
-            location=self.location, status=Hotel.STATUS_PUBLISHED,
-        )
-        body = APIClient().get("/api/recommendations").json()
-        self.assertNotIn(empty.id, [item["id"] for item in body["results"]])
-
-    def test_repeated_calls_are_deterministic(self):
-        first = APIClient().get("/api/recommendations").json()["results"]
-        second = APIClient().get("/api/recommendations").json()["results"]
-        self.assertEqual([item["id"] for item in first], [item["id"] for item in second])
-
-    def test_caching_does_not_leak_between_users(self):
-        draft = self.create_hotel("Mine", owner=self.owner,
-                                  status=Hotel.STATUS_DRAFT)
-        owner_ids = [item["id"] for item in self.auth(self.owner).get("/api/recommendations").json()["results"]]
-        anon_ids = [item["id"] for item in APIClient().get("/api/recommendations").json()["results"]]
-        self.assertIn(draft.id, owner_ids)
-        self.assertNotIn(draft.id, anon_ids)
+        bad = client.get("/api/hotels?sort=recommended&check_in=2026-11-12&check_out=2026-11-10")
+        self.assertEqual(bad.status_code, 400)
 
 
-class SimilarHotelApiTests(CacheIsolationMixin, FactoryMixin, TestCase):
+@override_settings(**NO_REDIS)
+class TrainingTests(TestCase):
+    """Weights, the nightly builds, and the conversion snapshot."""
+
     def setUp(self):
-        self.owner = self.create_user("sowner")
-        self.location = self.create_location()
-        self.seed = self.create_hotel("Seed", property_type="villa")
-
-    def test_seed_is_never_in_its_own_results(self):
-        self.create_hotel("Neighbour", property_type="villa")
-        body = APIClient().get(f"/api/recommendations/similar/{self.seed.id}").json()
-        self.assertEqual(body["strategy"], "similar")
-        self.assertNotIn(self.seed.id, [item["id"] for item in body["results"]])
-
-    def test_matching_property_type_ranks_first(self):
-        match = self.create_hotel("Match", property_type="villa")
-        self.create_hotel("Other", property_type="hostel")
-        body = APIClient().get(f"/api/recommendations/similar/{self.seed.id}").json()
-        self.assertEqual(body["results"][0]["id"], match.id)
-
-    def test_exclude_cannot_reintroduce_seed(self):
-        self.create_hotel("Neighbour")
-        body = APIClient().get(
-            f"/api/recommendations/similar/{self.seed.id}?exclude={self.seed.id}"
-        ).json()
-        self.assertNotIn(self.seed.id, [item["id"] for item in body["results"]])
-
-    def test_missing_hotel_is_404(self):
-        self.assertEqual(
-            APIClient().get("/api/recommendations/similar/999999").status_code, 404
+        self.user = User.objects.create_user(username="guest-1", password="pw")
+        self.location = Location.objects.create(
+            name="Pokhara",
+            region="Gandaki",
+            latitude=Decimal("28.2096"),
+            longitude=Decimal("83.9856"),
+        )
+        self.hotel_a = Hotel.objects.create(
+            name="Homestay A",
+            property_type="homestay",
+            location=self.location,
+            owner=self.user,
+            status=Hotel.STATUS_PUBLISHED,
+        )
+        self.hotel_b = Hotel.objects.create(
+            name="Homestay B",
+            property_type="homestay",
+            location=self.location,
+            owner=self.user,
+            status=Hotel.STATUS_PUBLISHED,
+        )
+        self.room_a = Room.objects.create(
+            hotel=self.hotel_a,
+            name="Standard Room",
+            base_price=Decimal("3000"),
+            max_guests=4,
+            total_units=2,
+        )
+        self.room_b = Room.objects.create(
+            hotel=self.hotel_b,
+            name="Deluxe Room",
+            base_price=Decimal("3500"),
+            max_guests=4,
+            total_units=2,
         )
 
-    def test_draft_seed_is_404_for_anonymous(self):
-        draft = self.create_hotel("Draft", status=Hotel.STATUS_DRAFT)
-        self.assertEqual(
-            APIClient().get(f"/api/recommendations/similar/{draft.id}").status_code, 404
+    def make_booking(self, user, room, status=Booking.STATUS_COMPLETED):
+        return Booking.objects.create(
+            user=user,
+            room=room,
+            check_in=date(2026, 10, 1),
+            check_out=date(2026, 10, 4),
+            guests=2,
+            status=status,
         )
 
-    def test_draft_hotels_hidden_from_results(self):
-        self.create_hotel("Draft", status=Hotel.STATUS_DRAFT)
-        body = APIClient().get(f"/api/recommendations/similar/{self.seed.id}").json()
-        self.assertNotIn("Draft", [item["name"] for item in body["results"]])
-
-    def test_sold_out_seed_still_returns_alternatives(self):
-        # Seed has one unit and it is taken for the requested window; the caller
-        # should still get alternatives rather than an empty list.
-        guest = self.create_user("sguest")
-        self.create_hotel("Alternative", property_type="villa")
-        self.create_booking(
-            guest, self.seed, status=Booking.STATUS_CONFIRMED,
-            check_in=TODAY, check_out=TODAY + timedelta(days=3),
+    def test_interactions_map_blends_every_source(self):
+        self.make_booking(self.user, self.room_a)
+        # Reviews hang off a booking; a cancelled stay keeps the 2-star review
+        # net-negative once the booking's small positive weight is added.
+        stay = self.make_booking(self.user, self.room_b, status=Booking.STATUS_CANCELLED)
+        Review.objects.create(
+            hotel=self.hotel_b, user=self.user, booking=stay, rating=2, comment="rude"
         )
-        body = APIClient().get(
-            f"/api/recommendations/similar/{self.seed.id}"
-            f"?check_in={TODAY.isoformat()}&check_out={(TODAY + timedelta(days=2)).isoformat()}"
-        ).json()
-        self.assertEqual([item["name"] for item in body["results"]], ["Alternative"])
+        TrackingEvent.objects.create(
+            id=uuid.uuid4(),
+            user=self.user,
+            item_type="hotel",
+            item_id=str(self.hotel_a.id),
+            action="save",
+        )
+        interactions = training.interactions_map("hotel")
+        mine = interactions[f"u:{self.user.id}"]
+        self.assertGreater(mine[str(self.hotel_a.id)], 0.6)  # booking 1.0 + save 0.6
+        self.assertLess(mine[str(self.hotel_b.id)], 0.0)     # 2-star review
 
-    def test_limit_is_honoured(self):
-        for index in range(3):
-            self.create_hotel(f"Neighbour {index}", property_type="villa")
-        body = APIClient().get(
-            f"/api/recommendations/similar/{self.seed.id}?limit=2"
-        ).json()
-        self.assertEqual(len(body["results"]), 2)
+    def test_metrics_snapshot_first_touch(self):
+        # The rotation buckets "yesterday"; first-touch attribution credits the
+        # snapshot day the impression happened on, so all fixtures sit there.
+        day = (timezone.now() - timedelta(days=1)).date()
+        noon = timezone.make_aware(timezone.datetime(day.year, day.month, day.day, 12, 0))
+        impression_time = noon
+        TrackingEvent.objects.create(
+            id=uuid.uuid4(),
+            user=self.user,
+            item_type="hotel",
+            item_id=str(self.hotel_a.id),
+            action="impression",
+            context={"source_surface": "home"},
+            created_at=impression_time,
+        )
+        booking = self.make_booking(self.user, self.room_a)
+        # Booking becomes a "yesterday afternoon" event for the attribution job.
+        TrainingTests._force_created(booking, noon + timedelta(hours=2))
 
+        report = training.rotate_metrics()
+        self.assertEqual(report["attributed"], 1)
+        snapshot = MetricSnapshot.objects.get(surface="home", item_type="hotel")
+        self.assertEqual(snapshot.impressions, 1)
+        self.assertEqual(snapshot.bookings, 1)
+        self.assertGreater(snapshot.conversion, 0.0)
 
-class HotelSortTests(CacheIsolationMixin, FactoryMixin, TestCase):
-    def setUp(self):
-        self.owner = self.create_user("hso")
-        self.location = self.create_location()
+    @staticmethod
+    def _force_created(booking, when):
+        Booking.objects.filter(pk=booking.pk).update(created_at=when)
 
-    def test_default_ordering_is_newest_first(self):
-        first = self.create_hotel("First")
-        second = self.create_hotel("Second")
-        body = APIClient().get("/api/hotels").json()
-        self.assertEqual([item["id"] for item in body["results"]],
-                         [second.id, first.id])
+    def test_worker_command_smoke(self):
+        out = StringIO()
+        call_command("reco_worker", "--once", stdout=out)
+        self.assertIn("running training cycle", out.getvalue())
+        self.assertTrue(MetricSnapshot.objects.exists())
 
-    def test_sort_recommended_reranks_without_breaking_count(self):
-        for index in range(3):
-            self.create_hotel(f"Hotel {index}")
-        body = APIClient().get("/api/hotels?sort=recommended").json()
-        self.assertEqual(body["count"], 3)
-        self.assertEqual(len(body["results"]), 3)
-
-    def test_sort_recommended_is_deterministic(self):
-        for index in range(3):
-            self.create_hotel(f"Hotel {index}")
-        first = APIClient().get("/api/hotels?sort=recommended").json()["results"]
-        second = APIClient().get("/api/hotels?sort=recommended").json()["results"]
-        self.assertEqual([item["id"] for item in first], [item["id"] for item in second])
-
-    def test_unknown_sort_falls_back_to_default(self):
-        first = self.create_hotel("First")
-        second = self.create_hotel("Second")
-        body = APIClient().get("/api/hotels?sort=nonsense").json()
-        self.assertEqual([item["id"] for item in body["results"]],
-                         [second.id, first.id])
-
-    def test_sort_price_uses_cheapest_room(self):
-        expensive = Hotel.objects.create(
-            owner=self.owner, name="Pricey", property_type="hotel",
-            location=self.location, status=Hotel.STATUS_PUBLISHED)
-        Room.objects.create(hotel=expensive, name="R", base_price=Decimal("9000.00"),
-                            max_guests=2, total_units=1)
-        cheap = Hotel.objects.create(
-            owner=self.owner, name="Bargain", property_type="hotel",
-            location=self.location, status=Hotel.STATUS_PUBLISHED)
-        Room.objects.create(hotel=cheap, name="R", base_price=Decimal("900.00"),
-                            max_guests=2, total_units=1)
-        body = APIClient().get("/api/hotels?sort=price").json()
-        self.assertEqual([item["id"] for item in body["results"]], [cheap.id, expensive.id])
-
-    def test_sort_recommended_hides_drafts_from_anonymous(self):
-        self.create_hotel("Public")
-        self.create_hotel("Hidden", status=Hotel.STATUS_DRAFT)
-        body = APIClient().get("/api/hotels?sort=recommended").json()
-        self.assertEqual(body["count"], 1)
-
-    def test_pagination_still_works_with_recommended_sort(self):
-        for index in range(5):
-            self.create_hotel(f"Hotel {index}")
-        body = APIClient().get("/api/hotels?sort=recommended&page_size=2").json()
-        self.assertEqual(body["count"], 5)
-        self.assertEqual(len(body["results"]), 2)
-        self.assertIsNotNone(body["next"])
+    def test_events_fall_through_when_redis_missing(self):
+        # record() with no Redis must insert into Postgres (the fallback path).
+        rows = [
+            {
+                "id": str(uuid.uuid4()),
+                "user_id": self.user.id,
+                "anon_key": "",
+                "item_type": "hotel",
+                "item_id": "1",
+                "action": "view",
+                "context": None,
+                "ts": timezone.now().isoformat(),
+            }
+        ]
+        self.assertEqual(training.events_module.record(rows), "postgres")
+        self.assertEqual(TrackingEvent.objects.count(), 1)

@@ -1,3 +1,10 @@
+# Keep in sync with pyproject.toml (source of truth).
+# torch/torchvision pinned to +cpu: no GPU anywhere (CPU-only inference),
+# PyPI torch on Linux would drag ~3GB of nvidia CUDA wheels in.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+torchvision==0.29.2+cpu
+
 Django==5.2.17
 djangorestframework==3.18.1
 python-dotenv==1.2.3
@@ -22,3 +29,4 @@ PyJWT[crypto]==2.11.0
 django-cors-headers==4.9.0
 cryptography==50.0.1
 drf-spectacular==0.30.0
+redis==5.2.1

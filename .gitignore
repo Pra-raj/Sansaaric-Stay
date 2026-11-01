@@ -65,3 +65,7 @@ backend/reports/
 docs/
 .superpowers/
 env 
+
+
+pyproject.toml
+uv.lock

@@ -1,19 +1,41 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import type { Hotel } from "@/types";
 import Link from "next/link";
 import { Heart, MapPin, Star } from "lucide-react";
 import { useSaved } from "@/lib/saved-context";
 import { getSeedMedia } from "@/lib/seed-media";
+import { postEvent, type EventSurface } from "@/lib/events";
 
-function RecommendationCard({ hotel }: { hotel: Hotel }) {
+function RecommendationCard({
+  hotel,
+  surface = "home",
+  list,
+}: {
+  hotel: Hotel;
+  surface?: EventSurface;
+  list?: string;
+}) {
   const { isSaved, toggleSaved } = useSaved();
   const saved = isSaved(hotel.id);
   const media = getSeedMedia(hotel.name);
+  const impressionSent = useRef(false);
+
+  useEffect(() => {
+    // StrictMode double-mounts must not double-count impressions.
+    if (impressionSent.current) return;
+    impressionSent.current = true;
+    postEvent("impression", hotel.id, { source_surface: surface, list });
+  }, [hotel.id, surface, list]);
+
+  const trackClick = () =>
+    postEvent("click", hotel.id, { source_surface: surface, list });
 
   return (
     <Link
       href={`/hotels/${hotel.id}`}
+      onClick={trackClick}
       className="neo-raised neo-pressable group block overflow-hidden rounded-card"
     >
       {media ? (

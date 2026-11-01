@@ -120,6 +120,7 @@ The server is available at http://127.0.0.1:8000.
 | `/api/chat/stream` | SSE-streamed answer (POST JSON) | anyone |
 | `/api/recommendations` | Personalized (or popularity) hotel picks | anyone |
 | `/api/recommendations/similar/<id>` | Similar stays for a hotel | anyone |
+| `/api/events` | Batched behavioural tracking events (POST) | anyone, throttled |
 | `/healthz` | Liveness probe (checks DB connectivity) | anyone |
 | `/admin/` | Django admin | staff |
 | `/accounts/login/` | Login | — |
@@ -131,12 +132,40 @@ The server is available at http://127.0.0.1:8000.
 
 ### Recommendations
 
-Hybrid content + collaborative ranking, derived per request from `hotels`,
-`rooms`, `bookings` and `reviews`. There are no recommendation models and no
-migrations. See `recommendations/plan.md` for the full design and rationale.
+Hybrid recommender (docs/DESIGN-RECOMMENDATIONS.md is the full spec). Signals
+combine *learned* layers — nightly item–item co-occurrence from bookings,
+reviews and tracked behaviour, plus a 30-day CTR aggregate — with the
+*rule-based* core kept from the previous engine (Bayesian rating, recency
+decay, geo/price/quality similarity). Personalization ramps in with user
+history; cold start falls back to quality + popularity honestly labelled as
+`popular`.
 
-`GET /api/recommendations` — personalized picks for a signed-in user, Bayesian
-quality + review volume for anonymous callers:
+Event tracking: the frontend beacons `impression`/`view`/`click`/`search`/
+`save`/`unsave` (hotel `item_type`; reels phase-2 registers its own) to:
+
+```
+POST /api/events
+{"events": [{"id": "<uuid>", "item_type": "hotel", "item_id": "42",
+             "action": "click", "context": {"source_surface": "home"}, ...}]}
+```
+
+- Anonymous callers send an `X-Anon-Key` header (a stable localStorage uuid the
+  browser generates; the same key must be reused by the same device). Calls are
+  idempotent by event `id`.
+- Batches are capped at `RECO.MAX_BATCH` (50); exceeding → 400. Two
+  throttle buckets (per user, per anonymous IP) → 429.
+- With Redis configured (`RECO.REDIS_URL`) events buffer there and the
+  `reco_worker` drains them into `recommendations_trackingevent`; when Redis
+  is down events insert straight into Postgres — lost events are worse than a
+  slow POST.
+
+Admin: **Item overrides** (boost/demote a hotel, clamped −1…+1, with a
+mandatory reason) take effect immediately; **metric snapshots** show the
+nightly first-touch-attributed conversion/CTR per surface — the north-star
+booking-conversion report.
+
+`GET /api/recommendations` — personalized picks for a signed-in user, quality +
+popularity (with CTR evidence) for anonymous callers:
 
 ```
 /api/recommendations?limit=8&exclude=3,7&check_in=2026-11-01&check_out=2026-11-05&guests=2
@@ -176,12 +205,14 @@ Notes:
   `Hotel.avg_rating`. That denormalized field is not maintained by any signal
   in this codebase and is only consulted as a fallback for hotels with zero
   reviews.
-- **Availability is honoured** when `check_in`/`check_out` are supplied. Note
-  that booking *creation* still performs no overlap check — see
-  `recommendations/plan.md`.
-- Results are cached process-locally for `CACHE_TTL_SECONDS` (default 300) and
-  keyed on the caller's identity, so owners and staff never have their own draft
-  properties cached for anonymous callers.
+- **Availability/sold-out is intentionally ignored** (client decision R5):
+  the candidate pool keeps rankable properties regardless of booked-out
+  status; only existence filtering (`room_count > 0`) applies.
+- Results are cached in Redis (`reco:results:*`, `RECO.RESULTS_TTL_SECONDS`,
+  default 300) keyed on the caller's identity, so owners and staff never have
+  their own draft properties cached for anonymous callers. No Redis →
+  every request recomputes (and this deployment is small enough for that to
+  be one annotated SQL pass).
 
 ### Chat API
 
@@ -240,7 +271,9 @@ docker compose up --build
 This mounts `./backend` into the container, applies migrations on start, and
 runs the dev server on port 8000 plus a dedicated `trainworker` container (the
 web service explicitly disables its in-process worker so the dedicated one is
-the only trainer). The containers read `./backend/.env`. The backend service
+the only trainer), a `reco-worker` container for recommendation training, and
+a Redis service for the event buffer + caches (`REDIS_URL` is wired in
+compose; see `.env.example` for the standalone value). The containers read `./backend/.env`. The backend service
 has a `/healthz` health-check wired into `docker compose`.
 
 For production the `Dockerfile` runs **gunicorn** (2 workers × 8 threads, 120s
@@ -256,9 +289,10 @@ single-container deployment.
 The suite covers the chat API (validation, rate limiting, cache, streaming,
 history pairing), document ingestion (cleaning, tables, loaders, chunking,
 upload limits, worker claim/staleness), auth (signup/login/refresh/logout,
-password rules, throttle, JWT decode), and recommendations (Bayesian rating,
-content and collaborative scoring, cold start, visibility, availability,
-determinism, and `sort=recommended`). DB-backed tests need Postgres with
+password rules, throttle, JWT decode), and recommendations (scoring maths,
+affinity min-max/negative-collapse, cold-start labelling, event intake
+validation and idempotency, contract shapes, nightly training/attribution
+ maths, and `sort=recommended`). DB-backed tests need Postgres with
 pgvector; unit tests run against a plain local install.
 
 ```bash
@@ -288,12 +322,15 @@ backend/
 │       ├── pipeline.py      # run_training orchestration
 │       └── automation.py    # in-process background worker + startup sweep
 ├── recommendations/         # hotel ranking (no models, no migrations)
-│   ├── plan.md              # design doc: signals, weights, trade-offs
-│   ├── signals.py           # batched per-hotel feature extraction
-│   ├── profiles.py          # user taste vector from bookings + reviews
-│   ├── scoring.py           # content / collaborative / popularity + blend
-│   ├── availability.py      # capacity vs overlapping bookings
-│   └── cache.py             # process-local TTL cache
+│   ├── models.py            # TrackingEvent, ItemOverride, MetricSnapshot (+ migration)
+│   ├── events.py            # Redis event buffer + Postgres fallback, throttling
+│   ├── features.py          # per-hotel features (Bayesian rating) + Redis cache
+│   ├── engines.py           # profiles, context score, co-occurrence affinity, rank/similar
+│   ├── serializers.py       # RecommendationParams parsing + response envelope
+│   ├── training.py          # buffer drain, nightly cooc/CTR/metrics builds
+│   ├── registry.py          # item-type/action contract (reels plug in here)
+│   ├── views.py, urls.py    # ranking endpoints + POST /api/events
+│   └── management/commands/reco_worker.py
 ├── templates/               # shared base.html, auth templates
 ├── manage.py
 └── requirements.txt

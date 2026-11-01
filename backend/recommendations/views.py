@@ -1,25 +1,27 @@
-"""Recommendation endpoints.
+"""Recommendation endpoints + the tracked-event intake.
 
-Both are public and both delegate visibility to the same helpers the rest of
-the API uses, so a draft or archived hotel is unreachable here exactly as it is
-on ``/api/hotels``.
+Both ranking endpoints are public and delegate visibility to the same helpers
+the rest of the API uses, so a draft or archived hotel is unreachable exactly
+as on ``/api/hotels``. ``/api/events`` is the behaviour-tracking intake — it
+accepts anonymous batches (throttled per IP) and carries no PII by design.
 """
 import logging
+import uuid
 
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import status, serializers as drf_serializers
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.serializers import DetailErrorSerializer
 from api.visibility import visible_hotel_or_404
 
-from . import cache
-from . import scoring
-from .serializers import (
-    RecommendationParams,
-    RecommendationResponseSerializer,
-    serialize_results,
-)
+from . import engines
+from . import events as events_module
+from . import registry
+from . import serializers as reco_serializers
+from .serializers import RecommendationResponseSerializer, serialize_results
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,63 @@ WINDOW_PARAMETERS = [
     ),
 ]
 
+EventBatchRequest = inline_serializer(
+    name="EventBatch",
+    fields={
+        "events": drf_serializers.ListField(
+            child=drf_serializers.DictField(),
+            help_text="Up to 50 tracked events; each {id, item_type, item_id, action, context?}.",
+        ),
+    },
+)
+
+
+def _validate_event(entry, index: int) -> dict:
+    """Validate one event entry and normalize the context we are willing to store."""
+    if not isinstance(entry, dict):
+        raise ValidationError({"events": f"Entry {index} must be an object."})
+
+    raw_id = entry.get("id")
+    if not isinstance(raw_id, str):
+        raise ValidationError({"id": f"Entry {index}: 'id' must be a UUID string."})
+    try:
+        event_id = str(uuid.UUID(raw_id))
+    except ValueError:
+        raise ValidationError({"id": f"Entry {index}: 'id' must be a UUID string."})
+
+    item_type = entry.get("item_type")
+    item_id = entry.get("item_id")
+    action = entry.get("action")
+    if not isinstance(item_id, (str, int)):
+        raise ValidationError({"item_id": f"Entry {index}: 'item_id' must be a string."})
+
+    try:
+        registry.validate(str(item_type or ""), str(item_id), str(action or ""))
+    except ValidationError as exc:
+        detail = {
+            key: [f"Entry {index}: {msg}" for msg in (value if isinstance(value, list) else [value])]
+            for key, value in exc.detail.items()
+        }
+        raise ValidationError(detail)
+
+    context = entry.get("context")
+    if context is None:
+        context = {}
+    if not isinstance(context, dict):
+        raise ValidationError({"context": f"Entry {index}: 'context' must be an object."})
+    query = context.get("query")
+    if isinstance(query, str) and len(query) > registry.MAX_CONTEXT_SEARCH_TEXT:
+        context["query"] = query[: registry.MAX_CONTEXT_SEARCH_TEXT]
+
+    return {
+        "id": event_id,
+        "item_type": item_type,
+        "item_id": str(item_id),
+        "action": action,
+        "context": context,
+        "ts": entry.get("ts"),
+    }
+
 
 class RecommendationListView(APIView):
     @extend_schema(
@@ -61,29 +120,26 @@ class RecommendationListView(APIView):
         },
     )
     def get(self, request):
-        params = RecommendationParams.from_query(request.query_params)
+        params = reco_serializers.RecommendationParams.from_query(request.query_params)
         user_id = request.user.id if request.user.is_authenticated else None
 
         key = params.cache_key(user_id)
-        cached = cache.cached(key)
+        cached = engines.cache_get(key)
         if cached is not None:
             return Response(cached)
 
-        from .serializers import rank_visible_hotels
-
-        scored, hotels_by_id = rank_visible_hotels(request.user, params)
+        user = request.user if request.user.is_authenticated else None
+        profile = engines.read_profile(user)
+        scored, hotels_by_id = engines.rank_visible_hotels(user, params, profile=profile)
         scored = scored[: params.limit]
 
-        profile = scoring.build_profile(
-            request.user if request.user.is_authenticated else None
-        )
         payload = serialize_results(
             scored,
             hotels_by_id,
-            scoring.strategy_for(profile),
-            scoring.is_cold_start(profile),
+            engines.strategy_for(profile),
+            engines.is_cold_start(profile),
         )
-        cache.cache(key, payload)
+        engines.cache_set(key, payload)
         logger.info(
             "recommendations user=%s strategy=%s cold_start=%s returned=%d",
             user_id or "anon",
@@ -100,14 +156,11 @@ class SimilarHotelListView(APIView):
         operation_id="recommendations_similar",
         tags=["Recommendations"],
         auth=[],
-        summary="Hotels similar to the given property, by co-stay and content fit.",
-        parameters=[
-            OpenApiParameter(
-                "limit", int, OpenApiParameter.QUERY, description="Items to return."
-            ),
-        ],
+        summary="Hotels similar to the given property, by co-visit and content fit.",
+        parameters=[LIMIT_PARAMETER],
         responses={
             200: RecommendationResponseSerializer,
+            400: FIELD_ERRORS,
             404: DetailErrorSerializer,
         },
     )
@@ -115,54 +168,89 @@ class SimilarHotelListView(APIView):
         hotel = visible_hotel_or_404(hotel_id, request.user)
         user_id = request.user.id if request.user.is_authenticated else None
 
-        cfg = scoring.config()
-        params = RecommendationParams.from_query(
+        cfg = engines.config()
+        params = reco_serializers.RecommendationParams.from_query(
             request.query_params, default_limit=cfg.get("DEFAULT_SIMILAR_LIMIT", 6)
         )
-        # The seed can never appear in its own results, whatever `exclude` says.
+        # The seed never appears in its own results, whatever `exclude` says.
         params.exclude.add(hotel.id)
 
-        # Keyed on the caller's identity, not a shared anonymous key: owners and
-        # staff legitimately see their own draft properties here, and a shared
-        # key would hand those results to anonymous callers.
-        key = params.cache_key(user_id, seed=hotel.id)
-        cached = cache.cached(key)
+        # Keyed on the caller's identity, not a shared anonymous key: owners
+        # and staff legitimately see their own drafts, and a shared key would
+        # hand those to anonymous callers — the old rule, retained.
+        key = params.cache_key(user_id, seed=str(hotel.id))
+        cached = engines.cache_get(key)
         if cached is not None:
             return Response(cached)
 
         from api.visibility import visible_hotel_list
-        from .signals import hotel_features
+        from . import features as features_module
+        from .serializers import serialize_results
 
         queryset = visible_hotel_list(request.user)
-        unavailable = params.available_ids()
-        if unavailable is not None:
-            queryset = queryset.filter(id__in=unavailable)
-
-        features = hotel_features(
-            queryset, cfg.get("RATING_PRIOR", 3.5), cfg.get("RATING_PRIOR_WEIGHT", 8.0)
+        features = features_module.hotel_features(
+            queryset, cfg["RATING_PRIOR"], cfg["RATING_PRIOR_WEIGHT"]
         )
 
-        if hotel.id not in features:
-            # The seed itself is sold out for the requested window, so the
-            # availability filter dropped it. Similarity is still meaningful —
-            # people want alternatives, not an empty list — so re-admit the seed
-            # for feature extraction only. It can never appear in the output,
-            # because `scoring.similar` always excludes the seed id.
-            features.update(
-                hotel_features(
-                    visible_hotel_list(request.user).filter(id=hotel.id),
-                    cfg.get("RATING_PRIOR", 3.5),
-                    cfg.get("RATING_PRIOR_WEIGHT", 8.0),
-                )
+        scored = engines.similar(features, hotel.id, cfg, user_id)[: params.limit]
+        hotels_by_id = engines.hydrate_hotels(scored, features, queryset)
+        payload = serialize_results(scored, hotels_by_id, "similar", False)
+        engines.cache_set(key, payload)
+        logger.info(
+            "similar user=%s seed=%s returned=%d",
+            user_id or "anon",
+            hotel.id,
+            len(payload["results"]),
+        )
+        return Response(payload)
+
+
+class EventCreateView(APIView):
+    @extend_schema(
+        methods=["POST"],
+        operation_id="events_create",
+        tags=["Recommendations"],
+        auth=[{"SupabaseJWT": []}],
+        summary="Batched behavioural events (impressions, views, clicks, searches, saves).",
+        request=EventBatchRequest,
+        responses={
+            204: None,
+            400: DetailErrorSerializer,
+        },
+    )
+    def post(self, request):
+        if not events_module.throttle_allow(request):
+            raise events_module.throttle_error()
+
+        batch = request.data.get("events")
+        if not isinstance(batch, list) or not batch:
+            raise ValidationError({"events": "Must be a non-empty list of event objects."})
+        max_batch = engines.config().get("MAX_BATCH", 50)
+        if len(batch) > max_batch:
+            raise ValidationError(
+                {"events": f"Maximum {max_batch} events per batch; send more batches."}
             )
 
-        scored = scoring.similar(features, hotel.id, cfg, user_id)[: params.limit]
+        parsed = [_validate_event(entry, index) for index, entry in enumerate(batch)]
 
-        hotels = visible_hotel_list(request.user).select_related("location").filter(
-            id__in=[item.hotel_id for item in scored]
+        user_id = request.user.id if request.user.is_authenticated else None
+        anon_key = str(request.headers.get("X-Anon-Key", "")).strip()[:64]
+        if user_id is None and not anon_key:
+            raise ValidationError(
+                {
+                    "anon_key": "Send the X-Anon-Key header for anonymous event batches "
+                    "(same key must be reused by the same device)."
+                }
+            )
+
+        rows = events_module.build_rows(parsed, user_id, anon_key)
+        path = events_module.record(rows)
+        logger.info(
+            "events user=%s anon=%s n=%d path=%s",
+            user_id or "anon",
+            bool(anon_key),
+            len(rows),
+            path,
         )
-        payload = serialize_results(
-            scored, {item.id: item for item in hotels}, "similar", False
-        )
-        cache.cache(key, payload)
-        return Response(payload)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+

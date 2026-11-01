@@ -65,11 +65,11 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',
     'chat.middleware.RequestLoggingMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -266,8 +266,7 @@ REST_FRAMEWORK = {
         "auth.authentication.SupabaseJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
-    "DEFAULT_THROTTLE_RATES": {"auth": "10/min"},
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_RATES": {"auth": "10/min"},    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
 
 if os.getenv("DJANGO_SSL", "0") == "1":
@@ -299,38 +298,40 @@ SPECTACULAR_SETTINGS = {
     },
 }
 
-# Recommendations
-# Ranking is derived at request time from hotels/rooms/bookings/reviews; there
-# are no recommendation models and no migrations. Weights are deliberately
-# conservative and overridable per environment — they are defensible by
-# inspection rather than tuned against an impression dataset (none exists yet).
-RECOMMENDATIONS = {
-    # How a candidate's Bayesian rating is blended with review volume. Higher
-    # C shrinks small-sample ratings harder toward RATING_PRIOR.
+# Recommendation engine (the old rule-based block is gone; see
+# docs/DESIGN-RECOMMENDATIONS.md §5 for what each knob means).
+RECO = {
+    # Bayesian shrinkage for ratings — retained from the old engine.
     "RATING_PRIOR": 3.5,
     "RATING_PRIOR_WEIGHT": 8.0,
-    # Maximum share of the final score contributed by collaborative filtering.
-    # The actual weight is scaled down by how little history the user has, so a
-    # brand-new user gets pure content/popularity ranking.
-    "CF_WEIGHT": 0.4,
-    # Interactions needed before CF reaches its full CF_WEIGHT.
+    # Learned-layer ceiling; weight ramps linearly to it at AFFINITY_RAMP
+    # tracked interactions (0 below the cold-start gate of 3).
+    "AFFINITY_MAX_WEIGHT": 0.5,
+    "AFFINITY_RAMP": 30,
     "COLD_START_MIN_INTERACTIONS": 3,
-    # Half-life in days for recency decay on past interactions.
     "RECENCY_HALF_LIFE_DAYS": 180.0,
-    # Geographic weighting: how strongly distance matters relative to the
-    # categorical property_type / region features.
+    # Context blend weights (each component normalized 0..1).
     "PROPERTY_TYPE_WEIGHT": 1.5,
     "REGION_WEIGHT": 1.5,
     "GEO_WEIGHT": 1.0,
     "PRICE_WEIGHT": 1.0,
     "CAPACITY_WEIGHT": 0.5,
     "QUALITY_WEIGHT": 1.0,
-    # Anonymous popularity ranking: quality weighted by log(review volume).
     "POPULARITY_WEIGHT": 0.6,
-    # Process-local cache. Short TTL since hotels, reviews and bookings change.
-    "CACHE_TTL_SECONDS": 300,
-    "CACHE_MAX_ENTRIES": 500,
+    # Event-derived interaction weights for training (and profiling).
+    "EVENT_DONE_WEIGHT": {"save": 0.6, "click": 0.3, "view": 0.1},
+    # v1 shares the results cache TTL with the old process-local cache.
+    "RESULTS_TTL_SECONDS": 300,
     "DEFAULT_LIMIT": 8,
     "DEFAULT_SIMILAR_LIMIT": 6,
     "MAX_LIMIT": 50,
+    # ALS (v2) only trains once the catalog/matrices are big enough to matter.
+    "TRAINING_GATE_MIN_ITEMS": 50,
+    "TRAINING_GATE_MIN_INTERACTIONS": 10_000,
+    # Event intake (see docs §3.2/§10.5).
+    "MAX_BATCH": 50,
+    "THROTTLE_AUTHED_PER_MIN": 600,
+    "THROTTLE_ANON_PER_MIN": 60,
+    # Redis for the event buffer + result/feature/co-occurrence caches.
+    "REDIS_URL": os.getenv("REDIS_URL", ""),
 }

@@ -5,6 +5,7 @@ import { SearchX, SlidersHorizontal, X } from "lucide-react";
 import { FilterPanel, type Filters } from "./FilterPanel";
 import RecommendationCard from "./RecommendationCard";
 import { Select } from "@/components/ui/Select";
+import { postEvent } from "@/lib/events";
 import type { Hotel } from "@/types";
 
 const sortOptions = [
@@ -37,6 +38,23 @@ export function SearchExperience({
   const [sheetOpen, setSheetOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const sheetCloseRef = useRef<HTMLButtonElement>(null);
+
+  // Search events feed the location-affinity prior: debounced, deduped, and
+  // only for non-empty text (design doc §3 — search is 0.05 weight for geo
+  // priors, never hotel affinity).
+  const lastTrackedQuery = useRef<string | null>(null);
+  const location = filters.location;
+  useEffect(() => {
+    const query = location.trim();
+    if (!query) return;
+    const timer = setTimeout(() => {
+      if (lastTrackedQuery.current !== query) {
+        lastTrackedQuery.current = query;
+        postEvent("search", "search", { source_surface: "search", query });
+      }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [location]);
 
   const results = useMemo(() => {
     const min = filters.minPrice ? Number(filters.minPrice) : null;
@@ -204,7 +222,11 @@ export function SearchExperience({
                 className="reveal"
                 style={{ "--reveal-delay": `${Math.min(i, 8) * 60}ms` } as React.CSSProperties}
               >
-                <RecommendationCard hotel={hotel} />
+                <RecommendationCard
+                  hotel={hotel}
+                  surface="search"
+                  list={results.map((h) => h.id).join(",")}
+                />
               </div>
             ))}
           </div>

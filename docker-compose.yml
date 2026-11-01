@@ -1,4 +1,12 @@
 services:
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+
   backend:
     build: ./backend
     command: >
@@ -11,6 +19,8 @@ services:
     environment:
       # The dedicated `worker` service trains; keep the web process out of it.
       INGESTION_EMBEDDED_WORKER: "0"
+      # Recommendation event buffer + caches (fallback is direct Postgres).
+      REDIS_URL: redis://redis:6379/0
     ports:
       - "8000:8000"
     healthcheck:
@@ -25,6 +35,7 @@ services:
       start_period: 20s
     depends_on:
       - worker
+      - redis
 
   worker:
     build: ./backend
@@ -33,6 +44,25 @@ services:
       - ./backend:/app
     env_file:
       - ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+
+  reco-worker:
+    build: ./backend
+    # Drains the recommendation event buffer every 30 s and runs the nightly
+    # training cycle (features, co-occurrence, CTR, conversion metrics).
+    command: sh -c "python manage.py reco_worker"
+    volumes:
+      - ./backend:/app
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+      - backend
 
   frontend:
     build:
@@ -46,3 +76,6 @@ services:
       BACKEND_URL: http://backend:8000
     depends_on:
       - backend
+
+volumes:
+  redis-data:

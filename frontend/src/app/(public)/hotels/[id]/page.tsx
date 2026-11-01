@@ -19,6 +19,7 @@ import { HotelBookingAside } from "@/components/booking/HotelBookingAside";
 import { getHotelById, getHotelReviews } from "@/lib/api-client";
 import { getSeedMedia } from "@/lib/seed-media";
 import { HotelGallery } from "@/components/hotel/HotelGallery";
+import { TrackHotelView } from "@/components/hotel/TrackHotelView";
 
 export async function generateMetadata({
   params,
@@ -87,6 +88,7 @@ export default async function HotelDetailPage({
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 pb-28 lg:pb-8">
+      <TrackHotelView hotelId={hotel.id} />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{

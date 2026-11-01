@@ -124,8 +124,9 @@ export function ChatWidget() {
   const [pending, setPending] = useState(false);
   const [online, setOnline] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
-  // WS3: replies that arrive while the widget is closed count toward a badge on
-  // the launcher; the subscription below stays alive for the whole visit.
+  // WS3 (revised): the SSE subscription only runs while the widget is open — a
+  // closed page holds zero upstream connections. Missed replies still show up:
+  // opening re-bumps refreshKey, which reloads history and resubscribes.
   const [unread, setUnread] = useState(0);
   const endRef = useRef<HTMLDivElement>(null);
   const wasLoggedIn = useRef(isLoggedIn);
@@ -171,13 +172,13 @@ export function ChatWidget() {
     wasLoggedIn.current = isLoggedIn;
   }, [isLoggedIn]);
 
-  // Live thread: fetch the full history once when the widget opens, then keep
-  // an SSE subscription open so an admin reply pops into the chat without
-  // polling. The subscription stays alive even when the widget is closed, where
-  // a new reply is counted into the launcher badge instead of being appended.
+  // Live thread: fetch the full history when the widget opens, then keep one
+  // SSE subscription while it stays open so an admin reply pops in without
+  // polling. Closing aborts the connection; on the next open, the refresh
+  // effect bumps refreshKey and this re-runs (history + subscription).
   // It reconciles by server id so it never duplicates (WS3).
   useEffect(() => {
-    if (conversationId == null) return;
+    if (!open || conversationId == null) return;
 
     const controller = new AbortController();
     let cancelled = false;
@@ -272,7 +273,7 @@ export function ChatWidget() {
       cancelled = true;
       controller.abort();
     };
-  }, [conversationId, refreshKey]);
+  }, [open, conversationId, refreshKey]);
 
   // Keep the thread (id + bubbles) in localStorage so a page refresh doesn't
   // wipe the conversation or spawn a fresh one on the backend.

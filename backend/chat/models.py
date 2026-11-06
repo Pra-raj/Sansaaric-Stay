@@ -27,6 +27,9 @@ class Conversation(models.Model):
     email = models.EmailField(blank=True, default="")
     phone = models.CharField(max_length=32, blank=True, default="")
     note = models.TextField(blank=True, default="")
+    # Deterministic conversation memory for the agent: known slots, last shown
+    # stays and the focused property. Chat-only; no other app depends on it.
+    agent_state = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -1,10 +1,14 @@
 """Deterministic intent routing that runs before the retrieval pipeline.
 
-Greetings, thanks, farewells, identity questions and booking requests get warm
-concierge replies without burning embedding + LLM budget. Anything else falls
-through to the RAG path (`RAG`). Word-boundary regexes keep false positives
-low; order matters — e.g. "thanks" wins over a later "booking" in the same
-message.
+Only *pure* social messages get a canned concierge reply without burning
+embedding + LLM budget: greetings, thanks, farewells and short identity
+questions. Anything substantive falls through to the agent/RAG path.
+
+Booking and availability are deliberately not short-circuited. They need the
+conversation's slots, tools and history — and a canned "which property, dates,
+guests?" reply ignores all three. Anchored regexes are used for social intents
+so a message like "thanks, but can you check availability?" is not swallowed
+by the word "thanks".
 """
 
 import re
@@ -14,14 +18,28 @@ GREETING = "greeting"
 THANKS = "thanks"
 FAREWELL = "farewell"
 IDENTITY = "identity"
-BOOKING = "booking"
 OUT_OF_SCOPE = "out_of_scope"
 
+# Anchored: the *whole* message must be social. Punctuation is stripped by
+# _normalize() before these run, so "Thanks!" becomes "thanks".
 _FAREWELL_RE = re.compile(
-    r"\b(bye|goodbye|see\s?you|take\s?care|farewell|gotta go|slh)\b", re.I
+    r"^\s*(?:(?:ok(?:ay)?|thanks|thank\s?you)\s+)?"
+    r"(?:bye|goodbye|see\s?you|take\s?care|farewell|gotta\s+go|slh)\s*$",
+    re.I,
 )
 
-_THANKS_RE = re.compile(r"\b(thank\s?you|thanks|thnx|tnx|dhanyabad|shukriya)\b", re.I)
+_THANKS_RE = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|great|perfect|awesome|lovely|nice|alright)\s+)?"
+    r"(?:thanks|thank\s?you|thnx|tnx|dhanyabad|shukriya)"
+    r"(?:\s+(?:so|very)\s+much|\s+a\s+lot|\s+again)?\s*$",
+    re.I,
+)
+
+_PURE_GREETING_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|namaste|namaskar|yo|"
+    r"good\s+(?:morning|afternoon|evening))(?:\s+there)?\s*$",
+    re.I,
+)
 
 _IDENTITY_RE = re.compile(
     r"(who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do|what\s+do\s+you\s+do|"
@@ -30,16 +48,13 @@ _IDENTITY_RE = re.compile(
     re.I,
 )
 
-_BOOKING_RE = re.compile(
-    r"\b(book|reserve|booking|reservation)s?\b.{0,60}\b(stay|room|night|suite|homestay|"
-    r"resort|hotel|lodge|cottage|cabin|villa)\b"
-    r"|\b(stay|room|night|suite|homestay|resort|hotel|lodge|cottage|cabin|villa)\b.{0,60}"
-    r"\b(book|reserve|booking|reservation)s?\b"
-    r"|\bavailab\w+\b.{0,60}\b(on|for|from|between)\b"
-    r"|\bcheck[- ]?in\b.{0,40}\b(on|from|for)\b\s+(?:\d{1,2}|[\w]+day|tomorrow|next)\b"
-    r"|\bchecking[- ]?(in|out)\b"
-    r"|\bi\s+(?:want|would\s+like|'?d\s+like|need)\s+to\s+(?:book|stay)\b"
-    r"|\bmake\s+(?:a\s+)?(?:booking|reservation)\b",
+# A short identity question must not swallow a real travel request
+# ("what can you do about my booking?").
+_SUBSTANCE_RE = re.compile(
+    r"\b(?:book|booking|reserve|reservation|stay|room|hotel|homestay|resort|"
+    r"villa|apartment|guesthouse|hostel|price|rate|rates|availability|available|"
+    r"date|dates|budget|cost|pokhara|kathmandu|chitwan|lumbini|bandipur|"
+    r"sarangkot|nagarkot|dhulikhel|ghandruk)\b",
     re.I,
 )
 
@@ -63,27 +78,25 @@ def _normalize(text):
 
 def _greeting_match(text):
     text = _normalize(text)
-    first = text.split()
-    if not first:
-        return None
-    first_word = first[0]
-    plain_greeting = (
-        first_word in ("hi", "hello", "hey", "namaste", "namaskar", "yo")
-        and len(first) <= 4
-    )
-    time_greeting = " ".join(first[:2]).startswith(
-        ("good morning", "good afternoon", "good evening")
-    ) and len(first) <= 4
-    smalltalk = _SMALLTALK_RE.search(text) and len(first) <= 8
-    return plain_greeting or time_greeting or smalltalk
+    if _PURE_GREETING_RE.match(text):
+        return True
+    return bool(_SMALLTALK_RE.search(text)) and len(text.split()) <= 5
+
+
+def _identity_match(text):
+    text = _normalize(text)
+    if len(text.split()) > 8:
+        return False
+    if not _IDENTITY_RE.search(text):
+        return False
+    return not _SUBSTANCE_RE.search(text)
 
 
 _INTENT_CHECKS = (
     (GREETING, _greeting_match),
-    (FAREWELL, lambda t: _FAREWELL_RE.search(t)),
-    (THANKS, lambda t: _THANKS_RE.search(t)),
-    (IDENTITY, lambda t: _IDENTITY_RE.search(t)),
-    (BOOKING, lambda t: _BOOKING_RE.search(t)),
+    (FAREWELL, lambda t: _FAREWELL_RE.match(t)),
+    (THANKS, lambda t: _THANKS_RE.match(t)),
+    (IDENTITY, _identity_match),
     (OUT_OF_SCOPE, lambda t: _OUT_OF_SCOPE_RE.search(t)),
 )
 
@@ -116,7 +129,7 @@ def concierge_reply(intent, conversation=None):
     if intent == GREETING:
         return (
             f"Hi{greeted}! I'm the Sansaaric Stay assistant. Ask me about our stays, "
-            "rates and meal plans, or destinations across Nepal — or roughly when "
+            "rates and amenities, or destinations across Nepal — or roughly when "
             "you'd like to travel and I'll point you to the right stay."
         )
     if intent == THANKS:
@@ -132,17 +145,9 @@ def concierge_reply(intent, conversation=None):
     if intent == IDENTITY:
         return (
             "I'm the Sansaaric Stay reservations assistant. I can help with stays "
-            "and rates, meal plans, deposits, cancellations and refunds, and "
+            "and rates, amenities, deposits, cancellations and refunds, and "
             "destinations in Nepal. To lock in a booking, our team is at "
             "+977 1 456 7890 or reservations@sansaaric.com."
-        )
-    if intent == BOOKING:
-        return (
-            f"Of course{greeted}, I can help you arrange that. A few details and "
-            "I'll point you to the right stay:\n- Which property are you interested "
-            "in?\n- Your check-in and check-out dates\n- How many guests\n\nYou can "
-            "also reach the team directly at +977 1 456 7890 or "
-            "reservations@sansaaric.com to lock in the reservation."
         )
     if intent == OUT_OF_SCOPE:
         return (

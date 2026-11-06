@@ -40,9 +40,14 @@ GROQ_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 )
 
+# Quality-first order. The pool probes all of these once and pins to the
+# first successful entry in this list; rotation only happens on transient
+# network errors, never on quality, so an alive-but-weak model monopolizes
+# every turn. The strongest model must therefore be listed first; weaker
+# candidates remain as overflow/backstops.
 DEFAULT_MODELS = [
-    "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
 ]
 
 REFORMULATION_PROMPT = """Given a chat history and a follow-up question, rephrase the \
@@ -159,6 +164,12 @@ def normalize_answer(answer):
 
 
 def extract_text(content):
+    """Extract text from a model response without ever repr-ing an object.
+
+    Providers normally return ``str`` content, but multi-part content blocks
+    are common. The previous ``str(content)`` fallback turned a stray
+    ``AIMessage`` into its full Python repr, which then reached the guest.
+    """
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -167,7 +178,38 @@ def extract_text(content):
             for block in content
             if isinstance(block, dict) and block.get("type") == "text"
         )
-    return str(content)
+    if isinstance(content, (int, float)):
+        return str(content)
+    inner = getattr(content, "content", None)
+    if inner is not None and inner is not content:
+        return extract_text(inner)
+    return ""
+
+
+# Never let a serialized model object reach a guest. This is the last line of
+# defence for both the agent and the legacy doc-RAG paths.
+_SERIALIZED_MESSAGE_MARKERS = (
+    "additional_kwargs=",
+    "response_metadata=",
+    "lc_run--",
+    "aimessage(",
+)
+
+
+def is_serialized_message(text):
+    low = (text or "").lower()
+    return any(marker in low for marker in _SERIALIZED_MESSAGE_MARKERS)
+
+
+def guard_answer(answer):
+    """Coerce the wire contract: only a clean string may leave the chat layer."""
+    if not isinstance(answer, str):
+        logger.error("Blocked non-string answer of type %s", type(answer).__name__)
+        return GEN_ERROR
+    if is_serialized_message(answer):
+        logger.error("Blocked serialized model message from reaching the guest")
+        return NO_INFO_MESSAGE
+    return normalize_answer(answer)
 
 
 TRANSIENT_STATUS_CODES = {429, 502, 503, 504}
@@ -262,11 +304,10 @@ class ModelPool:
     def invoke_text(self, messages, max_tokens=None):
         for _ in range(self.MAX_INVOKE_ATTEMPTS):
             try:
-                text = extract_text(
-                    self._run(
-                        lambda: self.current.invoke(messages, max_tokens=max_tokens)
-                    )
-                ).strip()
+                message = self._run(
+                    lambda: self.current.invoke(messages, max_tokens=max_tokens)
+                )
+                text = extract_text(message).strip()
             except Exception:
                 return None
             if text:
@@ -274,6 +315,20 @@ class ModelPool:
             if not self._rotate():
                 break
         return None
+
+    def invoke_tools(self, messages, tools, max_tokens=None):
+        """One tool-capable LLM turn.
+
+        Like invoke but binds the OpenAI-format tool schemas (agent loop needs
+        the raw AIMessage to branch on .tool_calls). bind_tools is rebuilt per
+        call so a rotated model instance carries the schemas too; the _run
+        rotation and MAX_INVOKE_ATTEMPTS cap apply unchanged.
+        """
+        return self._run(
+            lambda: self.current.bind_tools(tools).invoke(
+                messages, max_tokens=max_tokens
+            )
+        )
 
     def invoke(self, messages, max_tokens=None):
         return self._run(
@@ -541,7 +596,7 @@ def generate_answer(question, context):
             ],
             max_tokens=MAX_TOKENS_ANSWER,
         )
-        return normalize_answer(answer or GEN_UNAVAILABLE)
+        return guard_answer(answer or GEN_UNAVAILABLE)
     except Exception:
         return GEN_ERROR
 

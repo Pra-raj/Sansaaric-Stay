@@ -69,6 +69,8 @@ cp .env.example .env
 | `SUPABASE_S3_REGION` | no | Default `us-east-1` |
 | `GROQ_API_KEY` | yes | Groq LLM provider |
 | `COHERE_API_KEY` | no | Enables reranking if present (skipped otherwise) |
+| `CHAT_AGENT_ENABLED` | no | `1` (default): chat answers run through the tool-calling agent (live hotel inventory + trained docs); `0` serves the legacy doc-only RAG path |
+| `CHAT_AGENT_BOOKINGS` | no | `1` (default): signed-in guests can ask the agent about their own bookings; `0` hides that tool |
 | `MAX_UPLOAD_SIZE_MB` | no | Per-file upload cap for documents (default `50`) |
 
 ## 2. Install dependencies
@@ -246,6 +248,37 @@ throttled to 12 chats/minute (DB-backed, returns `429`); messages over
 History-free questions (first turn of a thread, FAQ-style) are served from a
 process-local answer cache (30-minute TTL) to cut LLM spend; follow-up turns
 bypass it automatically.
+
+### Chat agent
+
+The `/api/chat` (and `/api/chat/stream`) answer path runs a tool-calling agent
+(`chat/agent.py`, full spec in `docs/DESIGN-AGENT.md`) on top of the existing
+pipeline. Deterministic intents (greetings, thanks, booking nudges) still
+short-circuit before any LLM call; everything else goes through the agent:
+
+```
+guest question ─► injection screen ─► Groq tool loop
+                                        ├─ search_hotels           (published inventory)
+                                        ├─ get_hotel_details
+                                        ├─ check_availability      (date math vs bookings)
+                                        ├─ search_knowledge_base   (existing doc-RAG)
+                                        └─ get_my_bookings         (signed-in guests only)
+                                     ─► output guardrails (markdown strip,
+                                        rate cross-check, length clamp)
+                                     ─► answer + citations
+```
+
+- Anonymous guests get the public tools only; identity is bound server-side
+  (the model can never address another account's bookings).
+- Signed-in guests additionally get `get_my_bookings` when
+  `CHAT_AGENT_BOOKINGS=1`.
+- Any tool-provider failure falls back to the legacy doc-RAG answer
+  automatically (and the agent disables itself for the process after a
+  permanent provider error).
+- `CHAT_AGENT_ENABLED=0` returns the whole answer path to the previous
+  doc-only behavior, byte-identical.
+- Live-inventory answers are intentionally not cached (stale prices are worse
+  than an extra LLM call); history-free legacy answers keep the cache.
 
 ## Training documents
 

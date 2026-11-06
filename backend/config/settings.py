@@ -78,6 +78,14 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+# Chat agent (docs/DESIGN-AGENT.md). CHAT_AGENT_ENABLED disables the
+# tool-calling loop and serves the legacy doc-RAG path unchanged. When the
+# agent hits a permanent provider error it disables itself for the process
+# lifetime (same effect, discovered at runtime). CHAT_AGENT_BOOKINGS gates the
+# tier-gated get_my_bookings tool for authenticated guests.
+CHAT_AGENT_ENABLED = os.getenv("CHAT_AGENT_ENABLED", "1") == "1"
+CHAT_AGENT_BOOKINGS = os.getenv("CHAT_AGENT_BOOKINGS", "1") == "1"
+
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [

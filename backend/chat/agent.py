@@ -141,6 +141,8 @@ class AgentContext:
     first_name: str = ""
     channel: str = "Website"
     today: str = ""
+    state: dict = field(default_factory=dict)
+    conversation: Any = None
 
 
 @dataclass
@@ -208,8 +210,29 @@ def _shorten(text, limit):
 
 def _money(value):
     """Rates for the model and the guest: 6906 not 6906.0; keep paise when set."""
-    number = float(value)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
     return int(number) if number == int(number) else round(number, 2)
+
+
+def _stay_nights(check_in, check_out):
+    start = _parse_iso_date(check_in)
+    end = _parse_iso_date(check_out)
+    if not start or not end or end <= start:
+        return None
+    return (end - start).days
+
+
+def _stay_total(rate, check_in, check_out):
+    nights = _stay_nights(check_in, check_out)
+    amount = _money(rate)
+    if nights is None or amount is None:
+        return None
+    return {"nights": nights, "amount": _money(amount * nights)}
 
 
 # ---- Guardrails: output (§5.4) ----------------------------------------------
@@ -249,19 +272,95 @@ def _money_toks(answer):
     return _MONEY_TOKEN_RE.findall(answer or "")
 
 
-def _unanchored_answer(answer, tool_payload_text):
-    """True when a price-like figure in the final answer has no tool anchor.
+def _collect_allowed_names(*payloads):
+    names = set()
+    for payload in payloads:
+        if not payload:
+            continue
+        if isinstance(payload, dict):
+            name = payload.get("name")
+            if name:
+                names.add(str(name))
+            for hotel in payload.get("hotels") or []:
+                if hotel.get("name"):
+                    names.add(str(hotel["name"]))
+            focused = payload.get("focused_hotel")
+            if focused and focused.get("name"):
+                names.add(str(focused["name"]))
+            for hotel in payload.get("last_hotels") or []:
+                if hotel.get("name"):
+                    names.add(str(hotel["name"]))
+        elif isinstance(payload, list):
+            for item in payload:
+                names.update(_collect_allowed_names(item))
+    return names
 
-    Only runs when tools were executed this turn (§5.4 O4) so date-only
-    smalltalk answers never trip it.
-    """
-    if not tool_payload_text:
+
+def _property_name_pattern(name):
+    return re.compile(
+        r"(?<![A-Za-z0-9])" + re.escape(str(name)) + r"(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+def _inventory_claims(answer):
+    low = (answer or "").lower()
+    if not low:
         return False
-    anchor = _NUMBER_STRIP_RE.sub("", tool_payload_text)
+    return bool(
+        _money_toks(answer)
+        or re.search(
+            r"\b(?:per\s+night|/night|nightly|available|unavailable|sold\s+out|"
+            r"rooms?\s+from|from\s+npr|from\s+rs|vacanc(?:y|ies)|units?\s+left|"
+            r"sleeps?\s+\d|property|resort|hotel|homestay|guesthouse|villa|"
+            r"hostel|apartment|cottage)\b",
+            low,
+        )
+    )
+
+
+def _ungrounded_property_names(answer, allowed_names):
+    if not answer or not allowed_names:
+        return []
+    return [
+        name
+        for name in allowed_names
+        if _property_name_pattern(name).search(answer)
+    ], [
+        name
+        for name in _KNOWN_HOTEL_NAME_RE.findall(answer or "")
+        if not any(
+            str(name).casefold() == str(allowed).casefold()
+            for allowed in allowed_names
+        )
+    ]
+
+
+def _unanchored_answer(answer, tool_payload_text):
+    """Compatibility wrapper for older tests/callers."""
+    anchor = _NUMBER_STRIP_RE.sub("", tool_payload_text or "")
     for token in _money_toks(answer):
         number = re.sub(r"[^\d.]", "", token)
         if number and number not in anchor:
             return True
+    return False
+
+
+def _ungrounded_answer(answer, tool_payload_text, state, payloads):
+    """True when inventory/property claims are not anchored to tool results."""
+    anchor = _NUMBER_STRIP_RE.sub("", tool_payload_text or "")
+    for token in _money_toks(answer):
+        number = re.sub(r"[^\d.]", "", token)
+        if number and number not in anchor:
+            return True
+    allowed = _collect_allowed_names(state, *(payloads or []))
+    if not allowed:
+        return _inventory_claims(answer)
+    if _inventory_claims(answer) and not any(
+        _property_name_pattern(name).search(answer or "") for name in allowed
+    ):
+        # Generic inventory claims are fine when tool payload text is present.
+        return not tool_payload_text
     return False
 
 
@@ -400,8 +499,37 @@ def _format_search_row(entry):
         rate = entry.get("min_rate")
     if rate is not None:
         currency = entry.get("currency") or "NPR"
-        tail += f", from {currency} {rate}"
+        tail += f", from {currency} {rate:g} per night"
+        total = entry.get("stay_total") or {}
+        if total.get("nights") and total.get("amount") is not None:
+            tail += (
+                f" (NPR {total['amount']:g} for {total['nights']} night"
+                f"{'s' if total['nights'] != 1 else ''}, before taxes/fees)"
+            )
     return f"{entry.get('name', '')} — {tail}"
+
+
+def _verified_hotel_amenities(hotel):
+    """Verified amenities only. Never reads frontend seed data."""
+    return amenity_data.normalize_list(getattr(hotel, "amenities", None) or [])
+
+
+def _verified_room_features(room):
+    values = amenity_data.normalize_list(getattr(room, "amenities", None) or [])
+    view = (getattr(room, "view_type", "") or "").strip()
+    if view:
+        values.append(f"{view} view")
+    balcony = getattr(room, "has_balcony", None)
+    if balcony is True:
+        values.append("balcony")
+    return amenity_data.normalize_list(values)
+
+
+def _matches_verified_amenities(hotel, terms):
+    # Without hotel/room amenity model fields, we cannot verify must-haves.
+    # Never return a false positive from unverified data.
+    _ = hotel
+    return not list(terms or [])
 
 
 def _mix_property_types(results):
@@ -431,6 +559,8 @@ def _tool_search_hotels(args, ctx):
     max_price = _parse_money(args.get("max_price_per_night"), 1, 100000)
     amenity_terms = _amenity_terms(args.get("amenity"))
     notes = []
+    check_in = _parse_iso_date(args.get("check_in"))
+    check_out = _parse_iso_date(args.get("check_out"))
 
     known_types = {value for value, _ in Hotel.PROPERTY_TYPES}
     if property_type and property_type not in known_types:
@@ -445,7 +575,8 @@ def _tool_search_hotels(args, ctx):
         for hotel in hotels:
             name = (hotel.location.name or "").lower()
             region = (hotel.location.region or "").lower()
-            if location in name or location in region:
+            hname = (hotel.name or "").lower()
+            if location in name or location in region or location in hname:
                 matched.append(hotel)
         hotels = matched
 
@@ -453,11 +584,12 @@ def _tool_search_hotels(args, ctx):
         hotels = [h for h in hotels if h.property_type == property_type]
 
     if amenity_terms:
-        hotels = [
-            h for h in hotels if amenity_data.matches(h.name, amenity_terms)
-        ]
-        if not hotels:
-            notes.append("No property has all of those amenities listed.")
+        # Must-haves cannot be verified from hotel/room models yet; never
+        # return false positives from unverified data.
+        notes.append(
+            "Amenity/balcony/view must-haves are not verified in live inventory; "
+            "I can show candidates, but I must not confirm those features."
+        )
 
     hotel_ids = [h.pk for h in hotels]
     rooms_by_hotel = {}
@@ -490,6 +622,7 @@ def _tool_search_hotels(args, ctx):
         if not rooms:
             continue
         sleeps = max(r["max_guests"] for r in rooms) if guests else None
+        rate = _money(min_rate)
         entry = {
             "id": str(hotel.pk),
             "name": hotel.name,
@@ -497,15 +630,23 @@ def _tool_search_hotels(args, ctx):
             "city": _query_city(location) or _city_label(hotel),
             "location": hotel.location.name if hotel.location_id else "",
             "address": hotel.address[:120],
-            "min_rate": _money(min_rate),
+            "min_rate": rate,
+            "rate_unit": "per night",
             "currency": "NPR",
+            "taxes_included": None,
+            "fees_note": "Taxes and fees are not confirmed in live inventory.",
             "blurb": _shorten(hotel.description or "", BLURB_CHARS),
             "rating": round(rating, 2),
             "sleeps_up_to": sleeps,
+            "amenities_verified": False,
         }
-        hotel_amenities = amenity_data.for_hotel(hotel.name)
+        total = _stay_total(rate, check_in, check_out)
+        if total:
+            entry["stay_total"] = total
+        hotel_amenities = _verified_hotel_amenities(hotel)
         if hotel_amenities:
             entry["amenities"] = hotel_amenities[:8]
+            entry["amenities_verified"] = True
         results.append(entry)
 
     results.sort(key=lambda e: (-e["rating"], e["name"]))
@@ -514,9 +655,14 @@ def _tool_search_hotels(args, ctx):
     payload = {
         "count": len(results),
         "currency": "NPR",
+        "rate_unit": "per night",
         "hotels": shown,
         "formatted": [_format_search_row(entry) for entry in shown],
+        "amenities_verified": False,
     }
+    if check_in and check_out:
+        payload["check_in"] = check_in.isoformat()
+        payload["check_out"] = check_out.isoformat()
     if len(results) > SEARCH_LIMIT:
         payload["note"] = f"{len(results) - SEARCH_LIMIT} more stays also match"
     if notes:
@@ -550,16 +696,19 @@ def _tool_get_hotel_details(args, ctx):
 
     rooms = list(
         Room.objects.filter(hotel_id=hotel.pk).values(
-            "name", "base_price", "max_guests", "total_units"
+            "id", "name", "base_price", "max_guests", "total_units"
         )[:DETAIL_ROOMS_LIMIT]
     )
     rating = (
         Review.objects.filter(hotel_id=hotel.pk).aggregate(avg=Avg("rating"))["avg"]
     )
     rating = float(rating) if rating is not None else float(hotel.avg_rating or 0)
-    amenities = amenity_data.for_hotel(hotel.name)
+    amenities = _verified_hotel_amenities(hotel)
     min_rate = min((_money(r["base_price"]) for r in rooms), default=None)
     city = _city_label(hotel)
+    check_in = _parse_iso_date(args.get("check_in"))
+    check_out = _parse_iso_date(args.get("check_out"))
+    total = _stay_total(min_rate, check_in, check_out)
 
     payload = {
         "id": str(hotel.pk),
@@ -572,17 +721,33 @@ def _tool_get_hotel_details(args, ctx):
         "rating": round(rating, 2),
         "currency": "NPR",
         "min_rate": min_rate,
+        "rate_unit": "per night",
+        "taxes_included": None,
+        "fees_note": "Taxes and fees are not confirmed in live inventory.",
         "amenities": amenities,
+        "amenities_verified": bool(amenities),
+        "amenity_must_haves_note": (
+            "Balcony, view, and other must-have features are not verified in "
+            "live inventory unless explicitly listed."
+        ),
         "rooms": [
             {
+                "id": str(r["id"]),
                 "name": r["name"],
                 "rate": _money(r["base_price"]),
+                "rate_unit": "per night",
                 "sleeps_up_to": r["max_guests"],
                 "units": r["total_units"],
+                "amenities_verified": False,
             }
             for r in rooms
         ],
     }
+    if check_in and check_out:
+        payload["check_in"] = check_in.isoformat()
+        payload["check_out"] = check_out.isoformat()
+    if total:
+        payload["stay_total"] = total
     payload["formatted"] = _format_detail_row(payload)
     return payload
 
@@ -597,13 +762,23 @@ def _format_detail_row(payload):
     if payload.get("min_rate") is not None:
         lines.append(
             f"Rooms from {payload.get('currency', 'NPR')} "
-            f"{payload['min_rate']} per night."
+            f"{payload['min_rate']:g} per night."
         )
+        total = payload.get("stay_total") or {}
+        if total.get("nights") and total.get("amount") is not None:
+            lines.append(
+                f"Estimated stay total: NPR {total['amount']:g} for "
+                f"{total['nights']} night{'s' if total['nights'] != 1 else ''}, "
+                "before taxes and fees."
+            )
     amenities = payload.get("amenities") or []
-    if amenities:
-        lines.append("Amenities: " + ", ".join(amenities) + ".")
+    if amenities and payload.get("amenities_verified"):
+        lines.append("Verified amenities: " + ", ".join(amenities) + ".")
     else:
-        lines.append("Amenity details are not listed for this stay yet.")
+        lines.append(
+            "Amenity, balcony, and view details are not verified in live "
+            "inventory for this stay."
+        )
     return " ".join(lines)
 
 
@@ -659,27 +834,48 @@ def _tool_check_availability(args, ctx):
         )[:ROOM_ROWS_CAP]
     )
     available = []
+    nights = _stay_nights(check_in, check_out)
     for room in rooms:
         units_left = room.total_units - room.n_conflicting
         if units_left > 0:
-            available.append(
-                {
-                    "name": room.name,
-                    "rate": _money(room.base_price),
-                    "sleeps_up_to": room.max_guests,
-                    "units_left": units_left,
+            rate = _money(room.base_price)
+            row = {
+                "name": room.name,
+                "rate": rate,
+                "rate_unit": "per night",
+                "currency": "NPR",
+                "sleeps_up_to": room.max_guests,
+                "units_left": units_left,
+            }
+            if nights and rate is not None:
+                row["stay_total"] = {
+                    "nights": nights,
+                    "amount": _money(rate * nights),
                 }
-            )
+            available.append(row)
     if not available:
         return {
             "available": False,
+            "hotel_id": str(hotel.pk),
+            "hotel_name": hotel.name,
+            "check_in": check_in.isoformat(),
+            "check_out": check_out.isoformat(),
+            "nights": nights,
+            "guests": guests,
             "note": "Nothing here sleeps that party for those dates; offer "
                     "search_hotels alternatives nearby.",
         }
     return {
         "available": True,
+        "hotel_id": str(hotel.pk),
+        "hotel_name": hotel.name,
         "check_in": check_in.isoformat(),
         "check_out": check_out.isoformat(),
+        "nights": nights,
+        "guests": guests,
+        "currency": "NPR",
+        "taxes_included": None,
+        "fees_note": "Taxes and fees are not confirmed in live inventory.",
         "rooms": available[:10],
     }
 
@@ -779,8 +975,14 @@ def _annotate_availability(hotels, check_in, check_out, guests):
         enriched = dict(entry)
         rooms = result.get("rooms") or []
         if rooms:
-            enriched["available_rate"] = min(room["rate"] for room in rooms)
+            enriched["available_rate"] = min(
+                room["rate"] for room in rooms if room.get("rate") is not None
+            )
+            total = rooms[0].get("stay_total")
+            if total:
+                enriched["stay_total"] = total
         enriched["available"] = True
+        enriched["availability_checked"] = True
         available.append(enriched)
     return available, True
 
@@ -940,10 +1142,28 @@ def _plan_prestep(question, history, state, ctx):
             and (
                 slot_parser.wants_amenities(question)
                 or slot_parser.is_detail_request(question)
+                or slot_parser.is_rate_followup(question)
             )
         ):
             state["focused_hotel"] = focused
-            return ("get_hotel_details", {"hotel_id": focused["id"]})
+            return ("get_hotel_details", {
+                "hotel_id": focused["id"],
+                "check_in": merged.get("check_in"),
+                "check_out": merged.get("check_out"),
+            })
+        if (
+            focused.get("id")
+            and slot_parser.wants_availability(question)
+            and merged.get("check_in")
+            and merged.get("check_out")
+            and merged.get("guests")
+        ):
+            return ("check_availability", {
+                "hotel_id": focused["id"],
+                "check_in": merged["check_in"],
+                "check_out": merged["check_out"],
+                "guests": merged["guests"],
+            })
 
     destination = merged.get("destination") or ""
     if not destination:
@@ -972,6 +1192,20 @@ def _plan_prestep(question, history, state, ctx):
         or (request_amenities and slot_parser.wants_amenities(question))
     )
     if not should_search:
+        # Availability/rate follow-ups may still need a deterministic tool.
+        focused = state.get("focused_hotel") or {}
+        if (
+            focused.get("id")
+            and slot_parser.wants_availability(question)
+            and has_dates
+            and merged.get("guests")
+        ):
+            return ("check_availability", {
+                "hotel_id": focused["id"],
+                "check_in": merged["check_in"],
+                "check_out": merged["check_out"],
+                "guests": merged["guests"],
+            })
         return None
 
     args = {"location": destination}
@@ -1008,12 +1242,16 @@ def _remember_search(state, args, payload):
                 key: hotel.get(key)
                 for key in (
                     "id", "name", "property_type", "city",
-                    "min_rate", "currency",
+                    "min_rate", "rate_unit", "currency", "stay_total",
+                    "available_rate", "available",
                 )
             }
             for hotel in hotels[:SEARCH_LIMIT]
         ]
-        state.pop("focused_hotel", None)
+        if len(hotels) == 1:
+            state["focused_hotel"] = dict(state["last_hotels"][0])
+        else:
+            state.pop("focused_hotel", None)
     state["last_search"] = {
         "args": {
             key: value for key, value in args.items()
@@ -1124,22 +1362,34 @@ def _compose_detail_reply(payload):
     if rooms:
         room_bits = []
         for room in rooms[:4]:
-            bit = f"{room['name']} from {payload.get('currency', 'NPR')} {room['rate']}"
+            rate = room.get("rate")
+            bit = f"{room['name']}"
+            if rate is not None:
+                bit += f" from NPR {rate:g} per night"
             if room.get("sleeps_up_to"):
                 bit += f" (sleeps {room['sleeps_up_to']})"
             room_bits.append(bit)
         lines.append("Rooms: " + "; ".join(room_bits) + ".")
     elif payload.get("min_rate") is not None:
         lines.append(
-            f"Rooms from {payload.get('currency', 'NPR')} "
-            f"{payload['min_rate']} per night."
+            f"Rooms from NPR {payload['min_rate']:g} per night."
+        )
+    total = payload.get("stay_total") or {}
+    if total.get("nights") and total.get("amount") is not None:
+        lines.append(
+            f"Estimated stay total: NPR {total['amount']:g} for "
+            f"{total['nights']} night{'s' if total['nights'] != 1 else ''}, "
+            "before taxes and fees."
         )
 
     amenities = payload.get("amenities") or []
-    if amenities:
-        lines.append("Amenities: " + ", ".join(amenities) + ".")
+    if amenities and payload.get("amenities_verified"):
+        lines.append("Verified amenities: " + ", ".join(amenities) + ".")
     else:
-        lines.append("Amenity details are not listed for this stay yet.")
+        lines.append(
+            "Amenity, balcony, and view details are not verified in live "
+            "inventory for this stay."
+        )
     lines.append("Want me to check dates for this stay, or show other options?")
     return "\n".join(lines)
 
@@ -1179,9 +1429,19 @@ _QUOTED_RATE_RE = re.compile(
 )
 
 
-def _finalize_answer(answer, discovery_payload, detail_payload):
+def _finalize_answer(answer, discovery_payload, detail_payload, state=None):
     """Guarantee the guest sees real inventory/detail, not a bare question."""
     answer = (answer or "").strip()
+    if answer and _ungrounded_answer(
+        answer, "", state or {}, [discovery_payload, detail_payload]
+    ):
+        if detail_payload and detail_payload.get("name"):
+            return _compose_detail_reply(detail_payload)
+        if discovery_payload is not None:
+            if (discovery_payload.get("hotels") or []):
+                return _compose_discovery_reply(discovery_payload)
+            return _compose_empty_reply(discovery_payload)
+        return services.NO_INFO_MESSAGE
     if detail_payload:
         name = detail_payload.get("name") or ""
         if name and name.lower() not in answer.lower():
@@ -1238,27 +1498,33 @@ def tool_specs(ctx):
             "search_hotels",
             "Search published Sansaaric Stay properties. Use for discovery when the "
             "guest mentions a location, property type, party size or max price. "
-            "min_rate is the lowest rate across room types sleeping the party. "
-            "Only location is effectively required; never wait for a missing "
-            "budget to search. Copy the returned 'formatted' rows verbatim.",
+            "min_rate is the lowest per-night rate across room types sleeping the "
+            "party. Only location is effectively required; never wait for a missing "
+            "budget to search. Copy the returned 'formatted' rows verbatim. "
+            "Rates are NPR per night unless the tool says otherwise; taxes/fees "
+            "may be unconfirmed.",
             {
                 "location": {"type": "string", "description": "City, area or region in Nepal."},
                 "property_type": {"type": "string", "enum": [
                     "hotel", "apartment", "villa", "resort", "homestay",
-                    "guesthouse", "hostel", "other",
+                    "guesthouse", "hostel", "cottage", "other",
                 ]},
                 "guests": {"type": "integer", "minimum": 1},
-                "max_price_per_night": {"type": "number"},
+                "max_price_per_night": {"type": "number", "description": "Maximum NPR per night."},
                 "amenity": {
                     "type": "string",
-                    "description": "Comma-separated amenities, e.g. 'breakfast, dinner'.",
+                    "description": "Requested must-haves, e.g. 'balcony, mountain view'. May not be verifiable.",
                 },
+                "check_in": {"type": "string", "description": "YYYY-MM-DD when known."},
+                "check_out": {"type": "string", "description": "YYYY-MM-DD when known."},
             },
         ),
         _function_schema(
             "get_hotel_details",
-            "Full detail for one property: description, room types with rates, "
-            "capacity and amenities. Use once the guest names or shortlists a stay.",
+            "Full detail for one property: description, room types with per-night "
+            "rates, capacity and any verified amenities. Use once the guest names "
+            "or shortlists a stay, or to answer a rate/total/facility question "
+            "about the focused stay.",
             {
                 "hotel_id": {
                     "type": "string",
@@ -1268,6 +1534,8 @@ def tool_specs(ctx):
                     "type": "string",
                     "description": "Property name, if the id is not to hand.",
                 },
+                "check_in": {"type": "string", "description": "YYYY-MM-DD when known."},
+                "check_out": {"type": "string", "description": "YYYY-MM-DD when known."},
             },
         ),
         _function_schema(
@@ -1294,6 +1562,23 @@ def tool_specs(ctx):
         "search_hotels", "get_hotel_details", "check_availability",
         "search_knowledge_base",
     ]
+    schemas.append(_function_schema(
+        "request_human_handoff",
+        "Use when live inventory cannot verify the guest's must-haves, "
+        "availability/pricing cannot be confirmed, or the guest asks for a "
+        "person. Creates a handoff note with the guest's brief so they do not "
+        "repeat themselves. Do not tell the guest to call/email as the only "
+        "next step.",
+        {
+            "reason": {"type": "string", "description": "Why human help is needed."},
+            "brief": {
+                "type": "string",
+                "description": "Concise guest brief: destination, dates, guests, budget, must-haves, properties shown.",
+            },
+        },
+    ))
+    names.append("request_human_handoff")
+
     if ctx.tier == "authenticated" and getattr(settings, "CHAT_AGENT_BOOKINGS", True):
         schemas.append(_function_schema(
             "get_my_bookings",
@@ -1321,6 +1606,52 @@ def _function_schema(name, description, properties):
 
 # ---- Prompt (§3.5) -----------------------------------------------------------
 
+def _tool_request_human_handoff(args, ctx):
+    from .models import Conversation
+
+    reason = _clean_text(args.get("reason"), 400) or "Guest requested human help."
+    brief = _clean_text(args.get("brief"), 1200)
+    slots = (ctx.state or {}).get("slots") or {}
+    facts = slot_parser.format_known_facts(slots)
+    lines = [
+        "Human handoff requested by concierge agent.",
+        f"Reason: {reason}",
+    ]
+    if facts:
+        lines.append(f"Known facts: {facts}")
+    if brief:
+        lines.append(f"Brief: {brief}")
+    if getattr(ctx, "user", None) is not None:
+        lines.append(f"Signed-in user id: {ctx.user.pk}")
+    note = "\n".join(lines)
+
+    pk = getattr(getattr(ctx, "conversation", None), "pk", None)
+    saved = False
+    if pk:
+        try:
+            conversation = Conversation.objects.filter(pk=pk).first()
+            if conversation is not None:
+                existing = (conversation.note or "").strip()
+                stamp = timezone.now().strftime("%Y-%m-%d %H:%M UTC")
+                block = f"[{stamp}]\n{note}"
+                conversation.note = f"{existing}\n\n{block}".strip() if existing else block
+                conversation.save(update_fields=["note", "updated_at"])
+                saved = True
+        except Exception:
+            logger.warning("Could not save human handoff note", exc_info=True)
+
+    return {
+        "handoff_created": saved,
+        "reply": (
+            "I’ve passed your request to our team with the details you’ve "
+            "already shared, so you won’t need to repeat them. They’ll review "
+            "verified options and follow up through this chat or the contact "
+            "details on your account/booking request."
+        ),
+        "note": reason,
+    }
+
+
 AGENT_SYSTEM_TEMPLATE = """{persona}
 
 MEMORY
@@ -1336,7 +1667,7 @@ DISCOVERY FIRST
 - A destination alone is enough to search. When the guest names a place, show
   real stays immediately. Never open with a form asking for dates, guests,
   type and budget.
-- Load results with search_hotels and present 4–6 rows, mixed property types
+- Load results with search_hotels and present 4-6 rows, mixed property types
   unless the guest named a type. If the tool returns "formatted", copy those
   lines verbatim; never rename, re-rank or re-price a stay.
 - Keep the product in view: after inventory has been shown, refer to those
@@ -1477,6 +1808,8 @@ def run_agent(question, history, conversation) -> AgentResult:
 
     ctx = build_agent_context(conversation)
     state = _load_state(conversation)
+    ctx.state = state
+    ctx.conversation = conversation
     try:
         return _run_loop(question, history, ctx, state)
     except Exception:
@@ -1505,18 +1838,70 @@ def _run_loop(question, history, ctx, state):
     saw_tools = False
     discovery_payload = None
     detail_payload = None
+    hotels = state.get("last_hotels") or []
+    other = slot_parser.is_other_request(question)
+
+    # No-tool follow-up guard: if a price/property/availability follow-up was
+    # asked without running a tool and we have a focused or single last hotel,
+    # force a detail lookup so the answer stays grounded.
+    if not plan and not other:
+        focused = state.get("focused_hotel") or {}
+        if not focused.get("id") and len(hotels) == 1 and hotels[0].get("id"):
+            focused = hotels[0]
+            state["focused_hotel"] = focused
+        if focused.get("id") and (
+            slot_parser.is_rate_followup(question)
+            or slot_parser.wants_availability(question)
+            or slot_parser.is_detail_request(question)
+        ):
+            if (
+                slot_parser.wants_availability(question)
+                and slots.get("check_in")
+                and slots.get("check_out")
+                and slots.get("guests")
+            ):
+                plan = (
+                    "check_availability",
+                    {
+                        "hotel_id": focused["id"],
+                        "check_in": slots["check_in"],
+                        "check_out": slots["check_out"],
+                        "guests": slots["guests"],
+                    },
+                )
+            else:
+                plan = (
+                    "get_hotel_details",
+                    {
+                        "hotel_id": focused["id"],
+                        "check_in": slots.get("check_in"),
+                        "check_out": slots.get("check_out"),
+                    },
+                )
 
     if plan:
         tool_name, args = plan
         if tool_name == "get_hotel_details":
             payload = _execute(
                 {"name": tool_name, "args": args, "id": "pre1"},
-                ctx,
-                citations,
-                seen_sources,
+                ctx, citations, seen_sources,
             )
             detail_payload = payload
             _focus_detail(state, payload)
+        elif tool_name == "check_availability":
+            try:
+                payload = _execute(
+                    {"name": tool_name, "args": args, "id": "pre1"},
+                    ctx, citations, seen_sources,
+                )
+            except Exception:
+                logger.warning("Availability pre-step failed", exc_info=True)
+                payload = {
+                    "error": "tool_failed",
+                    "available": False,
+                    "note": "Live availability could not be checked.",
+                }
+            detail_payload = payload
         else:
             try:
                 payload = _discovery_search(args, ctx)
@@ -1524,9 +1909,7 @@ def _run_loop(question, history, ctx, state):
                 logger.warning("Discovery pre-search failed", exc_info=True)
                 payload = {
                     "error": "tool_failed",
-                    "hotels": [],
-                    "count": 0,
-                    "formatted": [],
+                    "hotels": [], "count": 0, "formatted": [],
                 }
             discovery_payload = payload
             _remember_search(state, args, payload)
@@ -1536,10 +1919,8 @@ def _run_loop(question, history, ctx, state):
             AIMessage(
                 content="",
                 tool_calls=[{
-                    "name": tool_name,
-                    "args": args,
-                    "id": call_id,
-                    "type": "tool_call",
+                    "name": tool_name, "args": args,
+                    "id": call_id, "type": "tool_call",
                 }],
             )
         )
@@ -1587,21 +1968,40 @@ def _run_loop(question, history, ctx, state):
             if (
                 saw_tools
                 and not regen_used
-                and _unanchored_answer(answer, " ".join(payload_fragments))
+                and _ungrounded_answer(
+                    answer,
+                    " ".join(payload_fragments),
+                    state,
+                    [discovery_payload, detail_payload, *(payload_fragments or [])],
+                )
             ):
                 regen_used = True
-                logger.info("Agent answer had unanchored numbers; regenerating once")
+                logger.info("Agent answer was ungrounded; regenerating once")
                 messages.append(ai)
                 messages.append(
                     HumanMessage(content=(
-                        "A number in that answer is not supported by the tool "
-                        "results. Answer again using ONLY figures the tool "
-                        "results contain; if none support the point, drop it "
-                        "and use the no-info line verbatim."
+                        "That answer contains an unverified property name or "
+                        "figure. Use ONLY the tool results and remembered "
+                        "focused/last hotels. If a must-have like balcony or "
+                        "view cannot be verified, say so clearly and do not "
+                        "recommend that property as a match. If you cannot "
+                        "verify a price or availability, explain what is "
+                        "verified and offer a concrete next step."
                     ))
                 )
                 continue
-            answer = _finalize_answer(answer, discovery_payload, detail_payload)
+            if not saw_tools and _inventory_claims(answer) and not regen_used:
+                regen_used = True
+                logger.info("Inventory claim without tools; forcing grounded follow-up")
+                messages.append(ai)
+                messages.append(HumanMessage(content=(
+                    "You made an inventory, price, or availability claim without "
+                    "fresh tool results. Use get_hotel_details or "
+                    "check_availability for the focused stay, or search_hotels "
+                    "for discovery. Never invent properties or rates."
+                )))
+                continue
+            answer = _finalize_answer(answer, discovery_payload, detail_payload, state)
             return AgentResult(
                 services.guard_answer(answer), citations, "agent", tools_used
             )
@@ -1635,12 +2035,22 @@ def _run_loop(question, history, ctx, state):
     # Budget exhausted → one forced final answer with no tools offered.
     ai = pool.invoke(messages, max_tokens=MAX_TOKENS_ANSWER)
     answer = _clamp_length(_sanitize_output(services.extract_text(getattr(ai, "content", ""))))
-    answer = _finalize_answer(answer, discovery_payload, detail_payload)
+    answer = _finalize_answer(answer, discovery_payload, detail_payload, state)
     return AgentResult(
         services.guard_answer(answer), citations, "agent", tools_used
     )
 
 
 def _legacy_fallback(question, history):
-    answer, citations = services.answer_question(question, history)
-    return AgentResult(answer, citations, "rag", [])
+    # Inventory fallback must not silently switch to stale document inventory
+    # or invent rates. Tell the guest the live inventory is unavailable and
+    # offer a concrete human handoff.
+    _ = question, history
+    logger.info("Agent inventory unavailable; returning explicit fallback")
+    text = (
+        "I can’t access live availability or verified pricing right now, so I "
+        "won’t guess. I can pass your request to our team with the details you "
+        "already shared (destination, dates, guests, budget, and must-haves) so "
+        "they can confirm options and reply here."
+    )
+    return AgentResult(text, [], "fallback", [])

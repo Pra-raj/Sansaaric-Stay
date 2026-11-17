@@ -691,6 +691,31 @@ def wants_amenities(text):
     return bool(extract_amenities(text))
 
 
+_AVAILABILITY_RE = re.compile(
+    r"\b(?:check\s+(?:the\s+)?availability|is\s+(?:it|this|that)\s+available|"
+    r"available\s+(?:for|on|those\s+dates|from|then)|any\s+availability|"
+    r"do\s+you\s+have\s+(?:rooms?|availability|a\s+room)|"
+    r"can\s+(?:you|we)\s+(?:book|reserve|stay)|book\s+it)\b",
+    re.IGNORECASE,
+)
+
+_RATE_FOLLOWUP_RE = re.compile(
+    r"\b(?:per\s+night\s+or|both\s+nights|entire\s+stay|whole\s+stay|"
+    r"total\s+(?:price|cost|rate)|final\s+(?:price|cost|rate)|"
+    r"how\s+much\s+(?:is\s+it|for\s+(?:both|the)\s+nights|total)|"
+    r"taxes?\b|fees?\b|additional\s+charges?|extra\s+charges?)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_availability(text):
+    return bool(_AVAILABILITY_RE.search(text or ""))
+
+
+def is_rate_followup(text):
+    return bool(_RATE_FOLLOWUP_RE.search(text or ""))
+
+
 def is_detail_request(text):
     """True for pick/detail phrasing ("tell me about it", "details")."""
     return bool(_DETAIL_REFERENCE_RE.search(text or ""))

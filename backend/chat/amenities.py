@@ -1,72 +1,75 @@
-"""Read-only amenity lookup for the concierge agent.
+"""Amenity normalization for the concierge agent.
 
-Amenity data currently lives only in the frontend seed manifest; the hotels
-app does not persist it yet. This module is deliberately read-only and
-best-effort: a missing file, an unknown property, or a property without
-amenities all yield an empty list, so the agent says "not listed" instead of
-inventing facilities.
+Amenity truth must come from verified backend data, never from
+frontend/public/seed/manifest.json. Until the hotels/rooms domain models own
+verified amenity fields, the chat must treat amenities as unverified and
+answer honestly ("not listed/verified") instead of guessing.
 
-Set ``CHAT_AMENITIES_PATH`` to override the manifest location (containers that
-do not ship the frontend folder). The file is re-read when its mtime changes.
+This module keeps only normalization/matching helpers that can be applied to
+verified data supplied by the caller.
 """
 
-import json
-import logging
-import os
 import re
-import threading
-from pathlib import Path
-
-from django.conf import settings
-
-logger = logging.getLogger(__name__)
-
-_lock = threading.Lock()
-_cache = {"path": "", "mtime": None, "data": {}}
 
 
-def _manifest_path():
-    override = os.environ.get("CHAT_AMENITIES_PATH")
-    if override:
-        return Path(override)
-    base = Path(getattr(settings, "BASE_DIR", "."))
-    return base.parent / "frontend" / "public" / "seed" / "manifest.json"
+def _normalize(text):
+    """Lowercase, unify Wi-Fi spellings, and collapse punctuation/space."""
+    text = str(text or "").casefold()
+    text = re.sub(r"\bwi[\s-]?fi\b", "wifi", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
 
 
-def _load():
-    """Return {casefolded hotel name: [amenity, ...]} from the manifest."""
-    path = _manifest_path()
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return {}
-
-    key = str(path)
-    with _lock:
-        if _cache["path"] == key and _cache["mtime"] == mtime:
-            return _cache["data"]
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            logger.warning("Amenity manifest unreadable at %s", path, exc_info=True)
-            return {}
-        data = {}
-        for name, entry in raw.items():
-            amenities = []
-            if isinstance(entry, dict):
-                amenities = [
-                    str(item).strip()
-                    for item in entry.get("amenities") or []
-                    if str(item).strip()
-                ]
-            data[str(name).casefold()] = amenities
-        _cache.update({"path": key, "mtime": mtime, "data": data})
-        return data
+def normalize_list(values):
+    out = []
+    for value in values or []:
+        item = str(value).strip()
+        if item and item not in out:
+            out.append(item)
+    return out
 
 
-def for_hotel(name):
-    """Amenities listed for a property, or [] when the manifest has none."""
-    return list(_load().get(str(name or "").casefold(), []))
+def for_hotel(name=None, hotel=None, room=None):
+    """Amenities verified for a property/room.
+
+    Only explicit verified attributes are trusted. The frontend seed manifest is
+    never consulted.
+    """
+    values = []
+    for source in (hotel, room):
+        if source is None:
+            continue
+        for attr in ("amenities", "hotel_amenities", "room_amenities"):
+            raw = getattr(source, attr, None)
+            if raw is None and isinstance(source, dict):
+                raw = source.get(attr)
+            if isinstance(raw, (list, tuple)):
+                values.extend(raw)
+    if hotel is not None:
+        for attr in ("view_type", "has_balcony"):
+            raw = getattr(hotel, attr, None)
+            if raw is None and isinstance(hotel, dict):
+                raw = hotel.get(attr)
+            if attr == "view_type" and raw:
+                values.append(f"{raw} view")
+            if attr == "has_balcony" and raw is True:
+                values.append("balcony")
+    if room is not None:
+        raw = getattr(room, "view_type", None)
+        if raw is None and isinstance(room, dict):
+            raw = room.get("view_type")
+        if raw:
+            values.append(f"{raw} view")
+        raw = getattr(room, "has_balcony", None)
+        if raw is None and isinstance(room, dict):
+            raw = room.get("has_balcony")
+        if raw is True:
+            values.append("balcony")
+    return normalize_list(values)
+
+
+def has_data(*args, **kwargs):
+    return bool(for_hotel(*args, **kwargs))
 
 
 def has_data(name):
@@ -81,22 +84,24 @@ def _normalize(text):
     return " ".join(text.split())
 
 
-def matches(name, terms):
-    """True when every normalised term appears in the property's amenities.
+def matches(amenities, terms):
+    """True when every normalised term appears in verified amenities.
 
     Whole-word matching avoids "spa" matching "yoga space" or "pool"
     matching "whirlpool"; Wi-Fi is normalised first so every spelling works.
     """
-    terms = [
-        value
-        for value in (_normalize(term) for term in (terms or []))
-        if value
-    ]
-    if not terms:
+    wanted = [value for value in (_normalize(term) for term in (terms or [])) if value]
+    if not wanted:
         return True
-    amenities = [_normalize(item) for item in for_hotel(name)]
-    for term in terms:
+    available = [_normalize(item) for item in normalize_list(amenities)]
+    if not available:
+        return False
+    for term in wanted:
+        if term == "view":
+            if not any("view" in item for item in available):
+                return False
+            continue
         pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
-        if not any(re.search(pattern, item) for item in amenities):
+        if not any(re.search(pattern, item) for item in available):
             return False
     return True

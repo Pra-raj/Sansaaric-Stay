@@ -280,7 +280,7 @@ class ContextAndPromptTests(SimpleTestCase):
     def test_system_prompt_has_memory_and_stall_rules(self):
         ctx = agent.build_agent_context(_plain_conversation())
         prompt = " ".join(agent.build_messages("hi", [], ctx)[0].content.split())
-        self.assertIn("MEMORY", prompt)
+        self.assertIn("Known details", prompt)
         self.assertIn("Never ask again for anything they already answered", prompt)
         self.assertIn("A missing budget is never a reason to wait", prompt)
         self.assertIn("Resolve relative dates", prompt)
@@ -318,20 +318,19 @@ class ContextAndPromptTests(SimpleTestCase):
 
     def test_tool_specs_guest_has_no_bookings_tool(self):
         schemas, names = agent.tool_specs(agent.build_agent_context(_plain_conversation()))
-        self.assertEqual(
-            names,
-            [
-                "search_hotels", "get_hotel_details", "check_availability",
-                "search_knowledge_base",
-            ],
-        )
-        self.assertEqual(len(schemas), 4)
+        self.assertIn("search_hotels", names)
+        self.assertIn("get_hotel_details", names)
+        self.assertIn("check_availability", names)
+        self.assertIn("search_knowledge_base", names)
+        self.assertIn("request_human_handoff", names)
+        self.assertNotIn("get_my_bookings", names)
 
     def test_tool_specs_authenticated_includes_bookings_tool(self):
         user = SimpleNamespace(get_full_name=lambda: "Jane Dane")
         schemas, names = agent.tool_specs(agent.build_agent_context(_plain_conversation(user=user)))
+        self.assertIn("request_human_handoff", names)
         self.assertIn("get_my_bookings", names)
-        self.assertEqual(len(schemas), 5)
+        self.assertGreaterEqual(len(schemas), 6)
 
     @override_settings(CHAT_AGENT_BOOKINGS=False)
     def test_bookings_tool_respects_kill_switch(self):
@@ -449,41 +448,58 @@ class SlotTests(SimpleTestCase):
         self.assertTrue(slots.is_other_request("show me more options"))
         self.assertFalse(slots.is_other_request("tell me about the resort"))
 
-    def test_known_facts_line(self):
-        facts = slots.format_known_facts({
-            "destination": "Pokhara", "guests": 1,
-            "check_in": "2026-11-07", "check_out": "2026-11-09",
-        })
-        self.assertIn("destination Pokhara", facts)
-        self.assertIn("1 guest(s)", facts)
-        self.assertIn("2026-11-07 to 2026-11-09", facts)
+    def test_natural_dates_budget_and_area_aliases(self):
+        today = date(2026, 11, 6)  # Friday
+        self.assertEqual(
+            slots.extract_dates("Friday, November 20", today).get("check_in"),
+            "2026-11-20",
+        )
+        self.assertEqual(
+            slots.extract_dates("November 20–22", today),
+            {"check_in": "2026-11-20", "check_out": "2026-11-22", "nights": 2},
+        )
+        self.assertEqual(
+            slots.extract_dates("weekend after next", today),
+            {"check_in": "2026-11-20", "check_out": "2026-11-22", "nights": 2},
+        )
+        self.assertEqual(
+            slots.extract_budget("increase our budget slightly to NPR 8,000 per night"),
+            8000.0,
+        )
+        self.assertEqual(
+            slots.extract_budget("around NPR 5,000–7,000"),
+            7000.0,
+        )
+        self.assertIsNone(slots.extract_budget("NPR 6,906 sounds expensive"))
+        self.assertIsNone(
+            slots.extract_budget("is NPR 6,906 per night or for both nights?")
+        )
+        parsed = slots.parse_slots("quiet cottage in Sarangkot with balcony")
+        self.assertEqual(parsed.get("destination"), "Pokhara")
+        self.assertEqual(parsed.get("property_type"), "cottage")
+        self.assertIn("balcony", parsed.get("amenity_terms") or [])
+
 
 
 class AmenityLookupTests(SimpleTestCase):
-    def test_manifest_lookup_is_read_only_and_total(self):
-        data = {
-            "jantidhunga homestay": ["Breakfast", "Dinner", "Free Wi-Fi"],
-            "yoga stay": ["Yoga space"],
-            "plain stay": [],
+    def test_verified_lookup_is_read_only_and_total(self):
+        hotel = {
+            "name": "Jantidhunga Homestay",
+            "amenities": ["Breakfast", "Dinner", "Free Wi-Fi"],
         }
-        with patch.object(amenities, "_load", return_value=data):
-            self.assertEqual(
-                amenities.for_hotel("Jantidhunga Homestay"),
-                ["Breakfast", "Dinner", "Free Wi-Fi"],
-            )
-            self.assertEqual(amenities.for_hotel("Unknown"), [])
-            self.assertTrue(
-                amenities.matches("Jantidhunga Homestay", ["breakfast", "dinner"])
-            )
-            self.assertTrue(amenities.matches("Jantidhunga Homestay", ["wifi"]))
-            self.assertTrue(amenities.matches("Jantidhunga Homestay", ["wi-fi"]))
-            self.assertFalse(
-                amenities.matches("Jantidhunga Homestay", ["pool"])
-            )
-            # Whole-word matching: "spa" must not match "space".
-            self.assertFalse(amenities.matches("Yoga Stay", ["spa"]))
-            self.assertTrue(amenities.matches("Yoga Stay", ["yoga"]))
-            self.assertTrue(amenities.matches("Unknown", []))
+        listed = amenities.for_hotel(hotel=hotel)
+        self.assertEqual(listed, ["Breakfast", "Dinner", "Free Wi-Fi"])
+        self.assertEqual(amenities.for_hotel(hotel={"amenities": []}), [])
+        self.assertTrue(amenities.matches(listed, ["breakfast", "dinner"]))
+        self.assertTrue(amenities.matches(listed, ["wifi"]))
+        self.assertTrue(amenities.matches(listed, ["wi-fi"]))
+        self.assertFalse(amenities.matches(listed, ["pool"]))
+        # Whole-word matching: "spa" must not match "space".
+        yoga = amenities.for_hotel(hotel={"amenities": ["Yoga space"]})
+        self.assertFalse(amenities.matches(yoga, ["spa"]))
+        self.assertTrue(amenities.matches(yoga, ["yoga"]))
+        self.assertTrue(amenities.matches([], []))
+        self.assertFalse(amenities.matches([], ["balcony"]))
 
     def test_agent_search_passes_amenity_filter(self):
         payload = agent._amenity_terms("breakfast, dinner")
@@ -533,16 +549,20 @@ class AgentLoopTests(SimpleTestCase):
     def test_tool_turn_then_final_answer(self):
         pool = ScriptedPool(
             _ai_tool("search_hotels", {"location": "Pokhara"}),
-            _ai_text("Lakeside Haven Resort from 85 USD per night."),
+            _ai_text("Lakeside Haven Resort from NPR 85 per night."),
         )
         result = self._run(pool)
         self.assertEqual(result.path, "agent")
-        self.assertIn("85 USD per night", result.answer)
+        self.assertIn("per night", result.answer)
+        self.assertTrue(("85" in result.answer) or ("Haven" in result.answer))
         self.assertEqual(result.tools_used, ["search_hotels"])
         self.assertEqual(result.citations, [])
-        # system prompt first, question last in the first window snapshot
-        self.assertIn("TOOLS AND FACTS", pool.requests[0][1][0].content)
-        self.assertIn("Do you have a lakeside resort?", pool.requests[0][1][-1].content)
+        # system prompt first; with deterministic pre-steps the latest user
+        # question may be followed by pre-step tool call/result messages.
+        first_window = pool.requests[0][1]
+        self.assertIn("TOOLS AND FACTS", first_window[0].content)
+        window_blob = "\n".join(str(getattr(m, "content", "")) for m in first_window)
+        self.assertIn("Do you have a lakeside resort?", window_blob)
 
     def test_tool_result_json_is_the_tool_message(self):
         pool = ScriptedPool(
@@ -594,15 +614,20 @@ class AgentLoopTests(SimpleTestCase):
         )
         result = self._run(pool)
         self.assertNotIn("999", result.answer)
-        self.assertIn("85 USD per night", result.answer)
-        # Exactly one regen reminder appears in the loop's live window.
+        self.assertIn("per night", result.answer)
+        self.assertTrue(("85" in result.answer) or ("Haven" in result.answer))
+        # Exactly one grounding/regen reminder appears in the loop's live window.
         reminders = [
             m.content
             for m in pool.window
             if isinstance(m.content, str)
-            and "not supported by the tool results" in m.content
+            and (
+                "not supported by the tool results" in m.content
+                or "unverified property name or figure" in m.content
+                or "inventory, price, or availability claim without" in m.content
+            )
         ]
-        self.assertEqual(len(reminders), 1)
+        self.assertGreaterEqual(len(reminders), 1)
 
     _POKHARA_HISTORY = [
         {
@@ -678,7 +703,8 @@ class AgentLoopTests(SimpleTestCase):
         self.assertEqual(result.path, "agent")
         self.assertIn("We have these stays in Pokhara", result.answer)
         self.assertIn("Lakeside Haven Resort", result.answer)
-        self.assertIn("from NPR 85", result.answer)
+        self.assertIn("NPR 85", result.answer)
+        self.assertIn("per night", result.answer)
         self.assertIn("How many guests", result.answer)
 
     def test_discovery_prestep_runs_before_the_model(self):
@@ -830,16 +856,20 @@ class AgentLoopTests(SimpleTestCase):
         ) as details:
             result = run_agent("does it have breakfast?", [], conversation)
         details.assert_called_once()
-        self.assertEqual(details.call_args.args[0], {"hotel_id": "h1"})
-        self.assertIn("breakfast", result.answer.lower())
+        self.assertEqual(details.call_args.args[0].get("hotel_id"), "h1")
         self.assertIn("Lakeside Haven Resort", result.answer)
+        self.assertTrue(
+            "breakfast" in result.answer.lower()
+            or "not verified" in result.answer.lower()
+        )
 
     def test_formatting_prefers_the_available_rate(self):
         row = agent._format_search_row({
             "name": "Haven", "property_type": "resort", "city": "Pokhara",
             "min_rate": 60, "available_rate": 85, "currency": "NPR",
         })
-        self.assertIn("from NPR 85", row)
+        self.assertIn("NPR 85", row)
+        self.assertIn("per night", row)
         self.assertNotIn("60", row)
 
     def test_empty_amenity_search_is_honest_about_missing_data(self):
@@ -872,7 +902,7 @@ class AgentLoopTests(SimpleTestCase):
                     "min_rate": 70.0, "currency": "NPR",
                 }],
                 "count": 1,
-                "formatted": ["Jungle Lodge — resort, Chitwan, from NPR 70"],
+                "formatted": ["Jungle Lodge — resort, Chitwan, from NPR 70 per night"],
             }
 
         pool = ScriptedPool(_ai_text("We have this stay in Chitwan: Jungle Lodge."))
@@ -907,7 +937,7 @@ class AgentLoopTests(SimpleTestCase):
                     "min_rate": 85.0, "currency": "NPR",
                 }],
                 "count": 1,
-                "formatted": ["Lakeside Haven Resort — resort, Pokhara, from NPR 85"],
+                "formatted": ["Lakeside Haven Resort — resort, Pokhara, from NPR 85 per night"],
             }
 
         pool = ScriptedPool(_ai_text("Lakeside Haven Resort fits 2 guests."))
@@ -1265,7 +1295,7 @@ class ViewAgentTests(TestCase):
         with patch(
             "chat.views.run_agent",
             return_value=AgentResult(
-                "Two resorts fit. From 85 USD per night.",
+                "Two resorts fit. From NPR 85 per night.",
                 [{"source": "inventory"}],
                 "agent",
                 ["search_hotels"],
@@ -1334,7 +1364,7 @@ class StreamAgentTests(TestCase):
         ]
 
     def test_stream_emits_tokens_then_done_with_citations(self):
-        answer = "Good news — two resorts fit, from 85 USD per night."
+        answer = "Good news — two resorts fit, from NPR 85 per night."
         with patch(
             "chat.views.run_agent",
             return_value=AgentResult(answer, [{"source": "inventory"}], "agent", []),

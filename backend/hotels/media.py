@@ -4,6 +4,9 @@ import uuid
 import magic as libmagic
 from django.conf import settings
 from django.core.files.storage import storages
+from django.core.signals import setting_changed
+from django.dispatch import receiver
+from django.utils.functional import LazyObject, empty
 
 from api.exceptions import InvalidMediaFile, PayloadTooLarge
 
@@ -21,8 +24,23 @@ VIDEO_MIME_TYPES = {
 }
 
 
+class _MediaStorage(LazyObject):
+    def _setup(self):
+        self._wrapped = storages["media"]
+
+
+_media_storage = _MediaStorage()
+
+
 def hotel_media_storage():
-    return storages["media"]
+    """Return the media storage, resolved lazily so tests can override STORAGES."""
+    return _media_storage
+
+
+@receiver(setting_changed)
+def _reset_media_storage(*, setting, **kwargs):
+    if setting in {"STORAGES", "MEDIA_URL", "MEDIA_ROOT"}:
+        _media_storage._wrapped = empty
 
 
 def _upload_path(instance, filename, folder):

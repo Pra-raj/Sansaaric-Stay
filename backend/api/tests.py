@@ -173,3 +173,13 @@ class AdminActivityTests(TestCase):
         self.assertEqual(booking_rows[0]["actorEmail"], "asha@example.com")
         self.assertEqual(booking_rows[0]["target"], "Activity Inn")
         self.assertTrue(all(row["level"] == "info" for row in rows))
+
+
+class ExceptionHandlerTests(SimpleTestCase):
+    def test_request_data_too_big_is_413_with_detail(self):
+        from django.core.exceptions import RequestDataTooBig
+        from api.exception_handler import drf_exception_handler
+
+        response = drf_exception_handler(RequestDataTooBig("too large"), {})
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("detail", response.data)

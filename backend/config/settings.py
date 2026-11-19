@@ -135,6 +135,20 @@ STORAGES = {
             "querystring_auth": True,
         },
     },
+    "media": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "endpoint_url": os.getenv("SUPABASE_S3_ENDPOINT"),
+            "access_key": os.getenv("SUPABASE_S3_ACCESS_KEY"),
+            "secret_key": os.getenv("SUPABASE_S3_SECRET_KEY"),
+            "bucket_name": os.getenv("SUPABASE_MEDIA_BUCKET", "media"),
+            "region_name": os.getenv("SUPABASE_S3_REGION", "us-east-1"),
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "file_overwrite": False,
+            "querystring_auth": False,
+        },
+    },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
@@ -147,6 +161,14 @@ if "test" in sys.argv:
     STORAGES["staticfiles"] = {
         "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
     }
+
+# Hotel media — photos and tour videos live in their own public bucket.
+SUPABASE_MEDIA_BUCKET = os.getenv("SUPABASE_MEDIA_BUCKET", "media")
+SUPABASE_MEDIA_PUBLIC_BASE_URL = os.getenv("SUPABASE_MEDIA_PUBLIC_BASE_URL", "").rstrip("/")
+HOTEL_PHOTO_MAX_BYTES = int(os.getenv("HOTEL_PHOTO_MAX_MB", "8")) * 1024 * 1024
+HOTEL_VIDEO_MAX_BYTES = int(os.getenv("HOTEL_VIDEO_MAX_MB", "100")) * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", "110")) * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv("FILE_UPLOAD_MAX_MEMORY_SIZE_MB", "10")) * 1024 * 1024
 
 
 # Password validation
@@ -300,6 +322,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "DEFAULT_THROTTLE_RATES": {"auth": "10/min"},
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "api.exception_handler.drf_exception_handler",
 }
 
 if os.getenv("DJANGO_SSL", "0") == "1":

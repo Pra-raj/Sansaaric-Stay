@@ -245,3 +245,52 @@ class ReviewCrudApiTests(TestCase):
     def test_staff_deletes_any_review(self):
         resp = self.auth(self.staff).delete(f"/api/reviews/{self.review.id}")
         self.assertEqual(resp.status_code, 204)
+
+
+class AvgRatingSignalTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="avguser", password="pw")
+        self.owner = User.objects.create_user(username="avgowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Avg Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+        self.room = Room.objects.create(
+            hotel=self.hotel, name="Standard", base_price=Decimal("1000.00"),
+            max_guests=2, total_units=1,
+        )
+
+    def review(self, rating, user):
+        booking = Booking.objects.create(
+            user=user, room=self.room, check_in="2020-01-01", check_out="2020-01-02",
+            guests=1, status=Booking.STATUS_COMPLETED,
+        )
+        return Review.objects.create(
+            booking=booking, user=user, hotel=self.hotel, rating=rating,
+        )
+
+    def test_create_updates_average(self):
+        self.review(4, self.user)
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.avg_rating, Decimal("4.00"))
+
+    def test_edit_recomputes_average(self):
+        first = self.review(2, self.user)
+        other = User.objects.create_user(username="avgother", password="pw")
+        self.review(4, other)
+        first.rating = 5
+        first.save(update_fields=["rating"])
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.avg_rating, Decimal("4.50"))
+
+    def test_delete_recomputes_and_last_delete_resets_to_zero(self):
+        first = self.review(3, self.user)
+        other = User.objects.create_user(username="avgthird", password="pw")
+        second = self.review(5, other)
+        first.delete()
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.avg_rating, Decimal("5.00"))
+        second.delete()
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.avg_rating, Decimal("0.00"))

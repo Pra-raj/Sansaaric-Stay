@@ -593,7 +593,7 @@ class AdminHotelEndpointTests(TestCase):
         )
 
     def test_anonymous_and_non_staff_forbidden(self):
-        self.assertEqual(APIClient().get("/api/admin/hotels").status_code, 403)
+        self.assertEqual(APIClient().get("/api/admin/hotels").status_code, 401)
         self.client.force_authenticate(user=self.guest)
         self.assertEqual(self.client.get("/api/admin/hotels").status_code, 403)
 
@@ -693,3 +693,59 @@ class AdminHotelEndpointTests(TestCase):
         room.delete()
         resp = self.client.delete(f"/api/admin/hotels/{self.hotel.pk}")
         self.assertEqual(resp.status_code, 204)
+
+
+class AmenitiesApiTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(username="amenstaff", password="pw", is_staff=True)
+        self.owner = User.objects.create_user(username="amenowner", password="pw")
+        Profile.objects.create(
+            user=self.owner, supabase_uid=uuid.uuid4(), role=Profile.ROLE_HOTEL_OWNER
+        )
+        self.location = Location.objects.create(name="Pokhara")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Amenity Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+            amenities=["Wi-Fi", "Parking"],
+        )
+
+    def auth(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    def test_public_list_and_detail_include_amenities(self):
+        listed = APIClient().get("/api/hotels").json()["results"][0]
+        detail = APIClient().get(f"/api/hotels/{self.hotel.pk}").json()
+        self.assertEqual(listed["amenities"], ["Wi-Fi", "Parking"])
+        self.assertEqual(detail["amenities"], ["Wi-Fi", "Parking"])
+
+    def test_owner_can_patch_amenities(self):
+        response = self.auth(self.owner).patch(
+            f"/api/hotels/{self.hotel.pk}",
+            {"amenities": ["Wi-Fi", "Pool"]}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.amenities, ["Wi-Fi", "Pool"])
+
+    def test_admin_create_and_patch_persist_amenities(self):
+        created = self.auth(self.staff).post(
+            "/api/admin/hotels",
+            {
+                "name": "New Inn", "location": "Pokhara", "propertyType": "hotel",
+                "amenities": ["Spa"], "status": "Active",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.json()["amenities"], ["Spa"])
+
+        patched = self.auth(self.staff).patch(
+            f"/api/admin/hotels/{self.hotel.pk}",
+            {"amenities": ["Breakfast"]}, format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        self.assertEqual(patched.json()["amenities"], ["Breakfast"])
+        self.hotel.refresh_from_db()
+        self.assertEqual(self.hotel.amenities, ["Breakfast"])

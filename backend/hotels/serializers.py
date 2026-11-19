@@ -27,8 +27,8 @@ class HotelSummarySerializer(serializers.ModelSerializer):
         model = Hotel
         fields = [
             "id", "owner_id", "name", "property_type", "location",
-            "address", "description", "status", "avg_rating", "min_price",
-            "created_at",
+            "address", "description", "amenities", "status", "avg_rating",
+            "min_price", "created_at",
         ]
         read_only_fields = fields
 
@@ -38,10 +38,14 @@ class HotelWriteSerializer(serializers.ModelSerializer):
         source="location", queryset=Location.objects.all()
     )
     status = serializers.ChoiceField(choices=Hotel.STATUS_CHOICES, required=False)
+    amenities = serializers.ListField(child=serializers.CharField(), required=False)
 
     class Meta:
         model = Hotel
-        fields = ["name", "property_type", "location_id", "address", "description", "status"]
+        fields = [
+            "name", "property_type", "location_id", "address", "description",
+            "amenities", "status",
+        ]
 
     def validate(self, attrs):
         request = self.context.get("request")
@@ -87,12 +91,10 @@ def admin_hotel_status(hotel: Hotel) -> str:
 
 
 class AdminHotelSerializer(serializers.ModelSerializer):
-    """Flat admin row: location name, cheapest-room price, no amenities store.
+    """Flat admin row: location name, cheapest-room price and persisted amenities.
 
-    `amenities` is always [] and `startingPrice` is 0 without rooms —
-    shortcut: the Hotel model has no amenities/price columns, so the admin
-    form values for those fields are accepted but not persisted. Upgrade by
-    adding columns (or a rooms flow) and wiring them here.
+    `startingPrice` is 0 without rooms. The admin form values for amenities
+    are persisted on the Hotel model.
     """
 
     id = serializers.CharField(read_only=True)
@@ -114,7 +116,7 @@ class AdminHotelSerializer(serializers.ModelSerializer):
         return float(hotel.min_price) if hotel.min_price is not None else 0
 
     def get_amenities(self, hotel: Hotel) -> list:
-        return []
+        return list(hotel.amenities or [])
 
     def get_status(self, hotel: Hotel) -> str:
         return admin_hotel_status(hotel)
@@ -162,6 +164,8 @@ class AdminHotelWriteSerializer(serializers.Serializer):
             kwargs["property_type"] = data["propertyType"]
         if "description" in data:
             kwargs["description"] = data["description"]
+        if "amenities" in data:
+            kwargs["amenities"] = data["amenities"]
         if "status" in data:
             kwargs["status"] = (
                 Hotel.STATUS_PUBLISHED

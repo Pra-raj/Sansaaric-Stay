@@ -465,3 +465,100 @@ class AdminPhotoApiTests(TestCase):
                     list(self.hotel.photos.values_list("id", "order")),
                     [(first.id, 0), (second.id, 1)],
                 )
+
+
+@override_settings(STORAGES=TEST_STORAGES)
+class AdminVideoApiTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(username="vidstaff", password="pw", is_staff=True)
+        self.guest = User.objects.create_user(username="vidguest", password="pw")
+        self.owner = User.objects.create_user(username="vidowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Video Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+
+    def auth(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    def upload_video(self, name="tour.mp4", caption=""):
+        with patch("hotels.media.libmagic.from_buffer", return_value="video/mp4"):
+            return self.auth(self.staff).post(
+                f"/api/admin/hotels/{self.hotel.pk}/video",
+                {
+                    "file": SimpleUploadedFile(
+                        name, b"fake-video", content_type="video/mp4"
+                    ),
+                    "caption": caption,
+                },
+                format="multipart",
+            )
+
+    def test_anonymous_401_and_guest_403(self):
+        self.assertEqual(
+            APIClient().post(f"/api/admin/hotels/{self.hotel.pk}/video").status_code, 401
+        )
+        self.assertEqual(
+            self.auth(self.guest).post(f"/api/admin/hotels/{self.hotel.pk}/video").status_code,
+            403,
+        )
+
+    def test_upload_201_with_caption(self):
+        response = self.upload_video(caption="Sunset")
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body["caption"], "Sunset")
+        self.assertEqual(set(body), {"id", "url", "poster_url", "caption"})
+
+    def test_replace_deletes_previous_files(self):
+        video = HotelVideo.objects.create(
+            hotel=self.hotel,
+            file=SimpleUploadedFile("old.mp4", b"old"),
+            poster=SimpleUploadedFile("old.jpg", b"old"),
+        )
+        old_file, old_poster = video.file.name, video.poster.name
+        response = self.upload_video()
+        self.assertEqual(response.status_code, 201, response.content)
+        storage = storages["media"]
+        self.assertFalse(storage.exists(old_file))
+        self.assertFalse(storage.exists(old_poster))
+        self.assertEqual(HotelVideo.objects.filter(hotel=self.hotel).count(), 1)
+
+    def test_delete_204_and_absent_404(self):
+        HotelVideo.objects.create(hotel=self.hotel, file=SimpleUploadedFile("v.mp4", b"v"))
+        response = self.auth(self.staff).delete(f"/api/admin/hotels/{self.hotel.pk}/video")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(HotelVideo.objects.filter(hotel=self.hotel).exists())
+        again = self.auth(self.staff).delete(f"/api/admin/hotels/{self.hotel.pk}/video")
+        self.assertEqual(again.status_code, 404)
+
+    def test_rejects_unsupported_video(self):
+        with patch("hotels.media.libmagic.from_buffer", return_value="video/mp4"):
+            response = self.auth(self.staff).post(
+                f"/api/admin/hotels/{self.hotel.pk}/video",
+                {
+                    "file": SimpleUploadedFile(
+                        "clip.avi", b"avi", content_type="video/avi"
+                    )
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    @override_settings(HOTEL_VIDEO_MAX_BYTES=10)
+    def test_rejects_oversize_video_413(self):
+        response = self.auth(self.staff).post(
+            f"/api/admin/hotels/{self.hotel.pk}/video",
+            {
+                "file": SimpleUploadedFile(
+                    "clip.mp4", b"x" * 11, content_type="video/mp4"
+                )
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("detail", response.json())

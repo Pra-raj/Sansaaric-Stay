@@ -34,6 +34,11 @@ urlpatterns = [
         name="admin_hotel_photo_detail",
     ),
     path(
+        "api/admin/hotels/<int:hotel_id>/video",
+        media_views.AdminHotelVideoView.as_view(),
+        name="admin_hotel_video",
+    ),
+    path(
         "api/admin/hotels/<int:hotel_id>",
         views.AdminHotelDetailView.as_view(),
         name="admin_hotel_detail",

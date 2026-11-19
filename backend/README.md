@@ -70,6 +70,12 @@ cp .env.example .env
 | `GROQ_API_KEY` | yes | Groq LLM provider |
 | `COHERE_API_KEY` | no | Enables reranking if present (skipped otherwise) |
 | `MAX_UPLOAD_SIZE_MB` | no | Per-file upload cap for documents (default `50`) |
+| `SUPABASE_MEDIA_BUCKET` | no | Public hotel-media bucket (default `media`); must be marked public |
+| `SUPABASE_MEDIA_PUBLIC_BASE_URL` | no | Optional CDN/public base overriding the Supabase public URL |
+| `HOTEL_PHOTO_MAX_MB` | no | Max photo size (default `8`) |
+| `HOTEL_VIDEO_MAX_MB` | no | Max video size (default `100`) |
+| `DATA_UPLOAD_MAX_MEMORY_SIZE_MB` | no | Max Django request body (default `110`) |
+| `FILE_UPLOAD_MAX_MEMORY_SIZE_MB` | no | In-memory upload threshold (default `10`) |
 
 ## 2. Install dependencies
 
@@ -172,16 +178,51 @@ and `sort=price` are also accepted; unknown values fall back to newest first.
 
 Notes:
 
-- **Ratings are computed live** from `Review`, not read from
-  `Hotel.avg_rating`. That denormalized field is not maintained by any signal
-  in this codebase and is only consulted as a fallback for hotels with zero
-  reviews.
+- **Ratings are computed live** from `Review`. `Hotel.avg_rating` is kept in
+  sync by `reviews.signals` and is only consulted as a fallback for hotels with
+  zero reviews.
 - **Availability is honoured** when `check_in`/`check_out` are supplied. Note
   that booking *creation* still performs no overlap check — see
   `recommendations/plan.md`.
 - Results are cached process-locally for `CACHE_TTL_SECONDS` (default 300) and
   keyed on the caller's identity, so owners and staff never have their own draft
   properties cached for anonymous callers.
+
+### Hotel media
+
+Hotel photos and videos live in a **separate public bucket** (`media`) so the
+`document` bucket can stay private. Create the bucket in Supabase Storage, mark
+it public, and give the S3 keys the same access as the document bucket. The API
+returns stable public URLs from `SUPABASE_MEDIA_PUBLIC_BASE_URL`, or from
+`{SUPABASE_URL}/storage/v1/object/public/{SUPABASE_MEDIA_BUCKET}` when no
+explicit public base is configured.
+
+Public endpoints:
+
+- `GET /api/hotels/{id}/media` — `{photos: [{id, url, order, alt}], video: {id, url, poster_url} | null}`
+- `GET /api/reels?page=&page_size=` — paginated reels, newest video first. A reel
+  is simply a published hotel with a video; its `id` is the video id.
+
+Staff-only endpoints (JWT + `is_staff`):
+
+- `POST /api/admin/hotels/{id}/photos` — multipart `file`, optional `alt`
+- `DELETE /api/admin/hotels/{id}/photos/{photo_id}`
+- `PATCH /api/admin/hotels/{id}/photos/order` — `{"ids": [...]}` listing every
+  photo id exactly once
+- `POST /api/admin/hotels/{id}/video` — multipart `file`, optional `poster` and
+  `caption`; replaces any existing video
+- `DELETE /api/admin/hotels/{id}/video`
+
+Photos accept `jpg`/`jpeg`/`png`/`webp` up to 8 MB; video accepts `mp4`/`webm`
+up to 100 MB. File type is checked from magic bytes, not the filename. Errors
+are `{"detail": "..."}` with 400 (invalid type), 413 (too large), 401/403
+(auth) or 404 (missing hotel/photo/video).
+
+**Proxy requirement:** any reverse proxy in front of the API must allow request
+bodies of at least 100 MB (e.g. nginx `client_max_body_size 100m`). Gunicorn
+workers may also need a longer timeout for slow uploads. Django's own
+`DATA_UPLOAD_MAX_MEMORY_SIZE` defaults to 110 MB here; lower it only together
+with the upload limits above.
 
 ### Chat API
 

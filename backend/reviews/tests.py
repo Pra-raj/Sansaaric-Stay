@@ -294,3 +294,49 @@ class AvgRatingSignalTests(TestCase):
         second.delete()
         self.hotel.refresh_from_db()
         self.assertEqual(self.hotel.avg_rating, Decimal("0.00"))
+
+
+class ReviewDeletionLogTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(username="logstaff", password="pw", is_staff=True)
+        self.guest = User.objects.create_user(username="logguest", password="pw")
+        self.owner = User.objects.create_user(username="logowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Logged Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+        self.room = Room.objects.create(
+            hotel=self.hotel, name="Standard", base_price=Decimal("1000.00"),
+            max_guests=2, total_units=1,
+        )
+        self.booking = Booking.objects.create(
+            user=self.guest, room=self.room, check_in="2020-01-01",
+            check_out="2020-01-02", guests=1, status=Booking.STATUS_COMPLETED,
+        )
+        self.review = Review.objects.create(
+            booking=self.booking, user=self.guest, hotel=self.hotel, rating=4,
+        )
+
+    def auth(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    def test_staff_delete_writes_log(self):
+        from reviews.models import ReviewDeletionLog
+
+        response = self.auth(self.staff).delete(f"/api/reviews/{self.review.id}")
+        self.assertEqual(response.status_code, 204)
+        log = ReviewDeletionLog.objects.get()
+        self.assertEqual(log.review_id, self.review.id)
+        self.assertEqual(log.hotel_name, "Logged Inn")
+        self.assertEqual(log.rating, 4)
+        self.assertEqual(log.deleted_by_id, self.staff.id)
+
+    def test_author_delete_does_not_write_log(self):
+        from reviews.models import ReviewDeletionLog
+
+        response = self.auth(self.guest).delete(f"/api/reviews/{self.review.id}")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(ReviewDeletionLog.objects.exists())

@@ -1,5 +1,6 @@
 import os
 import uuid
+from urllib.parse import quote
 
 import magic as libmagic
 from django.conf import settings
@@ -87,3 +88,17 @@ def validate_image_file(uploaded):
 
 def validate_video_file(uploaded):
     _validate(uploaded, VIDEO_EXTENSIONS, VIDEO_MIME_TYPES, settings.HOTEL_VIDEO_MAX_BYTES)
+
+
+def public_url(file_field):
+    if not file_field or not getattr(file_field, "name", ""):
+        return None
+    base = settings.SUPABASE_MEDIA_PUBLIC_BASE_URL
+    if not base and settings.SUPABASE_URL:
+        base = (
+            f"{settings.SUPABASE_URL}/storage/v1/object/public/"
+            f"{settings.SUPABASE_MEDIA_BUCKET}"
+        )
+    if not base:
+        return file_field.url
+    return f"{base.rstrip('/')}/{quote(file_field.name, safe='/')}"

@@ -1,13 +1,17 @@
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.storage import storages
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
+from django.db.models import Min
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from api.exceptions import InvalidMediaFile, PayloadTooLarge
-from hotels.media import validate_image_file, validate_video_file
+from hotels.media import public_url, validate_image_file, validate_video_file
+from hotels.media_serializers import HotelMediaSerializer, ReelSerializer
 from hotels.models import Hotel, HotelPhoto, HotelVideo, Location
 
 User = get_user_model()
@@ -125,3 +129,92 @@ class MediaModelTests(TestCase):
         video.delete()
         self.assertFalse(storage.exists(file_name))
         self.assertFalse(storage.exists(poster_name))
+
+
+@override_settings(STORAGES=TEST_STORAGES)
+class MediaSerializerTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="serialowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara", region="Gandaki")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Media Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+
+    def test_public_url_prefers_explicit_base(self):
+        field = SimpleNamespace(name="hotels/1/photos/a.jpg")
+        with override_settings(
+            SUPABASE_MEDIA_PUBLIC_BASE_URL="https://cdn.example/media",
+            SUPABASE_URL="https://proj.supabase.co",
+        ):
+            self.assertEqual(
+                public_url(field),
+                "https://cdn.example/media/hotels/1/photos/a.jpg",
+            )
+
+    def test_public_url_uses_supabase_public_path(self):
+        field = SimpleNamespace(name="hotels/1/photos/a.jpg")
+        with override_settings(
+            SUPABASE_MEDIA_PUBLIC_BASE_URL="",
+            SUPABASE_URL="https://proj.supabase.co",
+            SUPABASE_MEDIA_BUCKET="media",
+        ):
+            self.assertEqual(
+                public_url(field),
+                "https://proj.supabase.co/storage/v1/object/public/media/hotels/1/photos/a.jpg",
+            )
+
+    def test_public_url_falls_back_to_storage_url(self):
+        photo = HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"),
+        )
+        with override_settings(SUPABASE_MEDIA_PUBLIC_BASE_URL="", SUPABASE_URL=""):
+            self.assertTrue(public_url(photo.file).endswith(photo.file.name))
+
+    def test_media_shape_without_video(self):
+        photo = HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"), order=0, alt="Lobby",
+        )
+        data = HotelMediaSerializer(
+            {"photos": self.hotel.photos.all(), "video": None}
+        ).data
+        self.assertEqual(data["video"], None)
+        self.assertEqual(data["photos"][0]["id"], photo.id)
+        self.assertEqual(data["photos"][0]["order"], 0)
+        self.assertEqual(data["photos"][0]["alt"], "Lobby")
+        self.assertTrue(data["photos"][0]["url"])
+
+    def test_media_shape_with_video_and_poster(self):
+        video = HotelVideo.objects.create(
+            hotel=self.hotel,
+            file=SimpleUploadedFile("v.mp4", b"v"),
+            poster=SimpleUploadedFile("p.jpg", b"p"),
+        )
+        data = HotelMediaSerializer({"photos": [], "video": video}).data
+        self.assertEqual(set(data["video"]), {"id", "url", "poster_url"})
+        self.assertEqual(data["video"]["id"], video.id)
+        self.assertTrue(data["video"]["poster_url"])
+
+    def test_reel_serializer_fields(self):
+        from rooms.models import Room
+
+        Room.objects.create(
+            hotel=self.hotel, name="Standard", base_price=Decimal("2500.00"),
+            max_guests=2, total_units=2,
+        )
+        video = HotelVideo.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("v.mp4", b"v"), caption="Lakeside",
+        )
+        hotel = (
+            Hotel.objects.filter(pk=self.hotel.pk)
+            .select_related("location", "video")
+            .annotate(min_price=Min("rooms__base_price"))
+            .first()
+        )
+        data = ReelSerializer(hotel).data
+        self.assertEqual(data["id"], video.id)
+        self.assertEqual(data["hotel_id"], self.hotel.id)
+        self.assertEqual(data["hotel_name"], "Media Inn")
+        self.assertEqual(data["location"], "Pokhara, Gandaki")
+        self.assertEqual(data["caption"], "Lakeside")
+        self.assertEqual(data["min_price"], 2500.0)

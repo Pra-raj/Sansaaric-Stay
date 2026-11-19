@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -8,6 +9,8 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
 from django.db.models import Min
 from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from api.exceptions import InvalidMediaFile, PayloadTooLarge
 from hotels.media import public_url, validate_image_file, validate_video_file
@@ -218,3 +221,105 @@ class MediaSerializerTests(TestCase):
         self.assertEqual(data["location"], "Pokhara, Gandaki")
         self.assertEqual(data["caption"], "Lakeside")
         self.assertEqual(data["min_price"], 2500.0)
+
+
+@override_settings(STORAGES=TEST_STORAGES)
+class PublicMediaApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(username="publicowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara", region="Gandaki")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Lakeside Retreat", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+        self.photo_b = HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("b.jpg", b"b"), order=2, alt="Pool",
+        )
+        self.photo_a = HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"), order=1,
+        )
+
+    def test_media_is_public_sorted_and_video_null(self):
+        response = self.client.get(f"/api/hotels/{self.hotel.pk}/media")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual([p["id"] for p in body["photos"]], [self.photo_a.id, self.photo_b.id])
+        self.assertEqual(body["photos"][0]["alt"], "")
+        self.assertEqual(body["photos"][1]["alt"], "Pool")
+        self.assertIsNone(body["video"])
+
+    def test_media_includes_video(self):
+        video = HotelVideo.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("v.mp4", b"v"),
+        )
+        body = self.client.get(f"/api/hotels/{self.hotel.pk}/media").json()
+        self.assertEqual(body["video"]["id"], video.id)
+        self.assertIsNone(body["video"]["poster_url"])
+
+    def test_media_404_for_draft_hotel_anonymous(self):
+        draft = Hotel.objects.create(
+            owner=self.owner, name="Draft", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_DRAFT,
+        )
+        self.assertEqual(self.client.get(f"/api/hotels/{draft.pk}/media").status_code, 404)
+
+    def test_media_draft_visible_to_owner(self):
+        draft = Hotel.objects.create(
+            owner=self.owner, name="Draft", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_DRAFT,
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.owner)
+        self.assertEqual(client.get(f"/api/hotels/{draft.pk}/media").status_code, 200)
+
+    def test_reels_only_published_with_video_newest_first(self):
+        from rooms.models import Room
+
+        Room.objects.create(
+            hotel=self.hotel, name="Standard", base_price=Decimal("2500.00"),
+            max_guests=2, total_units=2,
+        )
+        old = HotelVideo.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("old.mp4", b"v"), caption="Old",
+        )
+        newer_hotel = Hotel.objects.create(
+            owner=self.owner, name="Newer Retreat", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+        new = HotelVideo.objects.create(
+            hotel=newer_hotel, file=SimpleUploadedFile("new.mp4", b"v"),
+        )
+        no_video = Hotel.objects.create(
+            owner=self.owner, name="No Video", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+        draft = Hotel.objects.create(
+            owner=self.owner, name="Draft", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_DRAFT,
+        )
+        HotelVideo.objects.create(hotel=draft, file=SimpleUploadedFile("d.mp4", b"v"))
+        HotelVideo.objects.filter(pk=old.pk).update(
+            created_at=timezone.now() - timedelta(days=1)
+        )
+        HotelVideo.objects.filter(pk=new.pk).update(created_at=timezone.now())
+
+        body = self.client.get("/api/reels").json()
+        self.assertEqual(body["count"], 2)
+        self.assertEqual([row["id"] for row in body["results"]], [new.id, old.id])
+        self.assertEqual(body["results"][1]["location"], "Pokhara, Gandaki")
+        self.assertEqual(body["results"][1]["min_price"], 2500.0)
+        self.assertNotIn(no_video.id, [row["hotel_id"] for row in body["results"]])
+
+    def test_reels_pagination(self):
+        for index in range(3):
+            hotel = Hotel.objects.create(
+                owner=self.owner, name=f"Reel {index}", property_type="hotel",
+                location=self.location, status=Hotel.STATUS_PUBLISHED,
+            )
+            HotelVideo.objects.create(
+                hotel=hotel, file=SimpleUploadedFile(f"r{index}.mp4", b"v"),
+            )
+        body = self.client.get("/api/reels?page=2&page_size=2").json()
+        self.assertEqual(body["count"], 3)
+        self.assertEqual(len(body["results"]), 1)

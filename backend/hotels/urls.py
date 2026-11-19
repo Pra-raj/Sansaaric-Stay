@@ -19,6 +19,21 @@ urlpatterns = [
     ),
     path("api/admin/hotels", views.AdminHotelListView.as_view(), name="admin_hotel_list"),
     path(
+        "api/admin/hotels/<int:hotel_id>/photos",
+        media_views.AdminHotelPhotoView.as_view(),
+        name="admin_hotel_photo_list",
+    ),
+    path(
+        "api/admin/hotels/<int:hotel_id>/photos/order",
+        media_views.AdminHotelPhotosOrderView.as_view(),
+        name="admin_hotel_photo_order",
+    ),
+    path(
+        "api/admin/hotels/<int:hotel_id>/photos/<int:photo_id>",
+        media_views.AdminHotelPhotoDetailView.as_view(),
+        name="admin_hotel_photo_detail",
+    ),
+    path(
         "api/admin/hotels/<int:hotel_id>",
         views.AdminHotelDetailView.as_view(),
         name="admin_hotel_detail",

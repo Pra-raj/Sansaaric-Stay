@@ -323,3 +323,145 @@ class PublicMediaApiTests(TestCase):
         body = self.client.get("/api/reels?page=2&page_size=2").json()
         self.assertEqual(body["count"], 3)
         self.assertEqual(len(body["results"]), 1)
+
+
+@override_settings(STORAGES=TEST_STORAGES)
+class AdminPhotoApiTests(TestCase):
+    def setUp(self):
+        self.staff = User.objects.create_user(username="photostaff", password="pw", is_staff=True)
+        self.guest = User.objects.create_user(username="photoguest", password="pw")
+        self.owner = User.objects.create_user(username="photoowner", password="pw")
+        self.location = Location.objects.create(name="Pokhara")
+        self.hotel = Hotel.objects.create(
+            owner=self.owner, name="Photo Inn", property_type="hotel",
+            location=self.location, status=Hotel.STATUS_PUBLISHED,
+        )
+
+    def auth(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    def upload_photo(self, name="room.jpg", alt=""):
+        with patch("hotels.media.libmagic.from_buffer", return_value="image/jpeg"):
+            return self.auth(self.staff).post(
+                f"/api/admin/hotels/{self.hotel.pk}/photos",
+                {
+                    "file": SimpleUploadedFile(
+                        name, b"\xff\xd8\xff\xe0fake", content_type="image/jpeg"
+                    ),
+                    "alt": alt,
+                },
+                format="multipart",
+            )
+
+    def test_anonymous_401_and_guest_403(self):
+        self.assertEqual(
+            APIClient().post(f"/api/admin/hotels/{self.hotel.pk}/photos").status_code, 401
+        )
+        self.assertEqual(
+            self.auth(self.guest).post(f"/api/admin/hotels/{self.hotel.pk}/photos").status_code,
+            403,
+        )
+
+    def test_upload_201_and_appends_order(self):
+        HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("old.jpg", b"old"), order=4,
+        )
+        response = self.upload_photo(alt="Lobby")
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body["order"], 5)
+        self.assertEqual(body["alt"], "Lobby")
+        self.assertTrue(body["url"])
+        missing = self.auth(self.staff).post(
+            f"/api/admin/hotels/{self.hotel.pk}/photos", {}, format="multipart"
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("detail", missing.json())
+
+    def test_rejects_type_mismatch_400_detail(self):
+        with patch("hotels.media.libmagic.from_buffer", return_value="application/pdf"):
+            response = self.auth(self.staff).post(
+                f"/api/admin/hotels/{self.hotel.pk}/photos",
+                {
+                    "file": SimpleUploadedFile(
+                        "room.jpg", b"%PDF-1.4", content_type="image/jpeg"
+                    )
+                },
+                format="multipart",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+        self.assertEqual(HotelPhoto.objects.count(), 0)
+
+    @override_settings(HOTEL_PHOTO_MAX_BYTES=10)
+    def test_rejects_oversize_413_detail(self):
+        response = self.auth(self.staff).post(
+            f"/api/admin/hotels/{self.hotel.pk}/photos",
+            {
+                "file": SimpleUploadedFile(
+                    "room.jpg", b"x" * 11, content_type="image/jpeg"
+                )
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("detail", response.json())
+
+    def test_delete_removes_row_and_file(self):
+        photo = HotelPhoto.objects.create(
+            hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"),
+        )
+        name = photo.file.name
+        response = self.auth(self.staff).delete(
+            f"/api/admin/hotels/{self.hotel.pk}/photos/{photo.id}"
+        )
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(HotelPhoto.objects.filter(pk=photo.pk).exists())
+        self.assertFalse(storages["media"].exists(name))
+
+    def test_delete_foreign_photo_404(self):
+        other = Hotel.objects.create(
+            owner=self.owner, name="Other", property_type="hotel", location=self.location,
+        )
+        photo = HotelPhoto.objects.create(hotel=other, file=SimpleUploadedFile("a.jpg", b"a"))
+        response = self.auth(self.staff).delete(
+            f"/api/admin/hotels/{self.hotel.pk}/photos/{photo.id}"
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_reorder_updates_orders(self):
+        first = HotelPhoto.objects.create(hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"), order=0)
+        second = HotelPhoto.objects.create(hotel=self.hotel, file=SimpleUploadedFile("b.jpg", b"b"), order=1)
+        response = self.auth(self.staff).patch(
+            f"/api/admin/hotels/{self.hotel.pk}/photos/order",
+            {"ids": [second.id, first.id]}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual([row["id"] for row in response.json()], [second.id, first.id])
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual((first.order, second.order), (1, 0))
+
+    def test_reorder_rejects_bad_id_lists_without_changing_orders(self):
+        first = HotelPhoto.objects.create(hotel=self.hotel, file=SimpleUploadedFile("a.jpg", b"a"), order=0)
+        second = HotelPhoto.objects.create(hotel=self.hotel, file=SimpleUploadedFile("b.jpg", b"b"), order=1)
+        cases = {
+            "partial": [first.id],
+            "duplicate": [first.id, first.id],
+            "foreign_extra": [first.id, second.id, 999999],
+            "foreign_same_length": [first.id, 999999],
+        }
+        for label, ids in cases.items():
+            with self.subTest(label=label):
+                response = self.auth(self.staff).patch(
+                    f"/api/admin/hotels/{self.hotel.pk}/photos/order",
+                    {"ids": ids}, format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("detail", response.json())
+                self.assertEqual(
+                    list(self.hotel.photos.values_list("id", "order")),
+                    [(first.id, 0), (second.id, 1)],
+                )

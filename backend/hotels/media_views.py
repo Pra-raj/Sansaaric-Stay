@@ -1,15 +1,27 @@
-from django.db.models import Min
+from django.db import transaction
+from django.db.models import Max, Min
+from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api.exceptions import InvalidMediaFile
 from api.pagination import paginated_response
+from api.permissions import IsStaff
 from api.schema import paginated_response_schema
 from api.serializers import DetailErrorSerializer
 from api.visibility import visible_hotel_or_404
 
-from .media_serializers import HotelMediaSerializer, ReelSerializer
-from .models import Hotel
+from .media import validate_image_file
+from .media_serializers import (
+    HotelMediaSerializer,
+    HotelPhotoSerializer,
+    PhotoOrderSerializer,
+    PhotoUploadSerializer,
+    ReelSerializer,
+)
+from .models import Hotel, HotelPhoto
 
 PAGINATION_PARAMETERS = [
     OpenApiParameter(
@@ -52,3 +64,91 @@ class ReelListView(APIView):
             .order_by("-video__created_at", "-created_at")
         )
         return paginated_response(queryset, request, self, ReelSerializer)
+
+
+class AdminHotelPhotoView(APIView):
+    permission_classes = [IsStaff]
+
+    @extend_schema(
+        methods=["POST"],
+        operation_id="admin_hotel_photo_create",
+        tags=["Admin / Hotels"],
+        request=PhotoUploadSerializer,
+        responses={
+            201: HotelPhotoSerializer,
+            400: DetailErrorSerializer,
+            401: DetailErrorSerializer,
+            403: DetailErrorSerializer,
+            404: DetailErrorSerializer,
+            413: DetailErrorSerializer,
+        },
+    )
+    def post(self, request, hotel_id):
+        hotel = get_object_or_404(Hotel, pk=hotel_id)
+        uploaded = request.FILES.get("file")
+        if uploaded is None:
+            raise InvalidMediaFile("No file was provided.")
+        validate_image_file(uploaded)
+        serializer = PhotoUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        last_order = hotel.photos.aggregate(value=Max("order"))["value"]
+        photo = HotelPhoto.objects.create(
+            hotel=hotel,
+            file=uploaded,
+            order=0 if last_order is None else last_order + 1,
+            alt=serializer.validated_data["alt"],
+        )
+        return Response(HotelPhotoSerializer(photo).data, status=status.HTTP_201_CREATED)
+
+
+class AdminHotelPhotoDetailView(APIView):
+    permission_classes = [IsStaff]
+
+    @extend_schema(
+        methods=["DELETE"],
+        operation_id="admin_hotel_photo_destroy",
+        tags=["Admin / Hotels"],
+        request=None,
+        responses={
+            204: None,
+            401: DetailErrorSerializer,
+            403: DetailErrorSerializer,
+            404: DetailErrorSerializer,
+        },
+    )
+    def delete(self, request, hotel_id, photo_id):
+        photo = get_object_or_404(HotelPhoto, pk=photo_id, hotel_id=hotel_id)
+        photo.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminHotelPhotosOrderView(APIView):
+    permission_classes = [IsStaff]
+
+    @extend_schema(
+        methods=["PATCH"],
+        operation_id="admin_hotel_photos_reorder",
+        tags=["Admin / Hotels"],
+        request=PhotoOrderSerializer,
+        responses={
+            200: HotelPhotoSerializer(many=True),
+            400: DetailErrorSerializer,
+            401: DetailErrorSerializer,
+            403: DetailErrorSerializer,
+            404: DetailErrorSerializer,
+        },
+    )
+    def patch(self, request, hotel_id):
+        hotel = get_object_or_404(Hotel, pk=hotel_id)
+        ids = request.data.get("ids")
+        if not isinstance(ids, list) or any(
+            isinstance(item, bool) or not isinstance(item, int) for item in ids
+        ):
+            raise InvalidMediaFile("ids must be a list of photo ids.")
+        current = list(hotel.photos.values_list("id", flat=True))
+        if len(ids) != len(current) or len(set(ids)) != len(ids) or set(ids) != set(current):
+            raise InvalidMediaFile("ids must contain every photo id exactly once.")
+        with transaction.atomic():
+            for order, photo_id in enumerate(ids):
+                HotelPhoto.objects.filter(pk=photo_id, hotel=hotel).update(order=order)
+        return Response(HotelPhotoSerializer(hotel.photos.all(), many=True).data)

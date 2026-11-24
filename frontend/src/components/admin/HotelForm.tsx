@@ -18,7 +18,7 @@ interface HotelFormProps {
 }
 
 const fieldClass =
-  "neo-pressed w-full rounded-field border-2 border-transparent px-4 py-2.5 text-sm text-ink outline-none transition-shadow focus:border-brand-500/60";
+  "w-full rounded-lg border border-border bg-surface px-3.5 py-2.5 text-sm text-ink outline-none focus:border-brand-500";
 const labelClass = "text-xs font-semibold uppercase tracking-wide text-ink-soft";
 
 export function HotelForm({ initial, submitLabel, onSubmit }: HotelFormProps) {

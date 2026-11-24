@@ -1,12 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { CreditCard } from "lucide-react";
 import { AccountSidebar } from "./AccountSidebar";
 import { useAuth } from "@/lib/auth-context";
+import { useAuthModal } from "@/lib/auth-modal-context";
 import { Button } from "../ui/Button";
 import Input from "../ui/Input";
-import { LoginGate } from "./LoginGate";
 
 interface SavedCard {
   id: string;
@@ -23,6 +22,7 @@ const savedCards: SavedCard[] = [
 
 export function PaymentMethodsView() {
   const { isLoggedIn, user } = useAuth();
+  const { openLogin } = useAuthModal();
   const [cards, setCards] = useState<SavedCard[]>(savedCards);
 
   const [cardNumber, setCardNumber] = useState("");
@@ -32,7 +32,15 @@ export function PaymentMethodsView() {
 
   if (!isLoggedIn || !user) {
     return (
-      <LoginGate icon="card" title="Log in to manage payment methods" />
+      <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">
+          &#128179;
+        </div>
+        <h1 className="text-2xl font-bold">Log in to manage payment methods</h1>
+        <Button className="mt-6" onClick={openLogin}>
+          Log in
+        </Button>
+      </div>
     );
   }
 
@@ -84,19 +92,20 @@ export function PaymentMethodsView() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8">
+    <div className="mx-auto max-w-6xl px-4 py-8">
       <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
         <AccountSidebar user={user} />
-        <div className="min-w-0">
-          <h1 className="mb-4 text-2xl font-bold tracking-tight md:text-3xl">
-            Payment methods
-          </h1>
+        <div>
+          <h1 className="mb-4 text-2xl font-bold">Payment methods</h1>
 
           <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
             {(["eSewa", "Khalti", "Card"] as const).map((m) => (
-              <div key={m} className="neo-sm rounded-card p-4">
+              <div
+                key={m}
+                className="rounded-card border border-border/10 bg-surface p-4"
+              >
                 <p className="text-sm font-semibold">{m}</p>
-                <p className="tnum mt-1 text-xs text-ink-soft">
+                <p className="mt-1 text-xs text-ink-soft">
                   {m === "Card"
                     ? `${cards.length} card${cards.length === 1 ? "" : "s"} on file`
                     : "Available at checkout"}
@@ -105,8 +114,8 @@ export function PaymentMethodsView() {
             ))}
           </div>
 
-          <section className="neo-raised mb-6 rounded-card p-5">
-            <h2 className="mb-4 font-bold">Saved cards</h2>
+          <section className="mb-6 rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Saved cards</h2>
             {cards.length === 0 ? (
               <p className="text-sm text-ink-soft">No cards saved yet.</p>
             ) : (
@@ -114,27 +123,24 @@ export function PaymentMethodsView() {
                 {cards.map((card) => (
                   <div
                     key={card.id}
-                    className="flex items-center justify-between gap-3 rounded-field bg-bg p-4"
+                    className="flex items-center justify-between rounded-lg border border-border/10 p-4"
                   >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span
-                        aria-hidden="true"
-                        className="flex h-9 w-12 shrink-0 items-center justify-center rounded-md bg-brand-950 text-[10px] font-bold text-white"
-                      >
-                        <CreditCard className="h-4 w-4" />
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-9 w-12 items-center justify-center rounded bg-black text-[10px] font-semibold text-white">
+                        {card.brand}
                       </span>
-                      <div className="min-w-0">
-                        <p className="tnum truncate text-sm font-semibold">
+                      <div>
+                        <p className="text-sm font-semibold">
                           {card.brand} •••• {card.last4}
                         </p>
-                        <p className="tnum text-xs text-ink-soft">
+                        <p className="text-xs text-ink-soft">
                           Expires {card.expMonth}/{card.expYear.slice(2)}
                         </p>
                       </div>
                     </div>
                     <button
                       onClick={() => removeCard(card.id)}
-                      className="shrink-0 text-sm font-medium text-red-600 hover:underline"
+                      className="text-sm font-medium text-red-600 hover:underline"
                     >
                       Remove
                     </button>
@@ -144,8 +150,8 @@ export function PaymentMethodsView() {
             )}
           </section>
 
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-4 font-bold">Add a card</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Add a card</h2>
             <form onSubmit={handleAddCard} className="space-y-4">
               <Input
                 id="pm-card-number"

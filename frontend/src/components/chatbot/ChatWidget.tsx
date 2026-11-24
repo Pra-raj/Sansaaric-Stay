@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MessageCircle, RotateCcw, Send, X } from "lucide-react";
 import ChatBubble from "./ChatBubble";
 import { useChat } from "@/lib/chat-context";
 import { getAccessToken } from "@/lib/auth";
@@ -124,9 +123,8 @@ export function ChatWidget() {
   const [pending, setPending] = useState(false);
   const [online, setOnline] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
-  // WS3 (revised): the SSE subscription only runs while the widget is open — a
-  // closed page holds zero upstream connections. Missed replies still show up:
-  // opening re-bumps refreshKey, which reloads history and resubscribes.
+  // WS3: replies that arrive while the widget is closed count toward a badge on
+  // the launcher; the subscription below stays alive for the whole visit.
   const [unread, setUnread] = useState(0);
   const endRef = useRef<HTMLDivElement>(null);
   const wasLoggedIn = useRef(isLoggedIn);
@@ -172,13 +170,13 @@ export function ChatWidget() {
     wasLoggedIn.current = isLoggedIn;
   }, [isLoggedIn]);
 
-  // Live thread: fetch the full history when the widget opens, then keep one
-  // SSE subscription while it stays open so an admin reply pops in without
-  // polling. Closing aborts the connection; on the next open, the refresh
-  // effect bumps refreshKey and this re-runs (history + subscription).
+  // Live thread: fetch the full history once when the widget opens, then keep
+  // an SSE subscription open so an admin reply pops into the chat without
+  // polling. The subscription stays alive even when the widget is closed, where
+  // a new reply is counted into the launcher badge instead of being appended.
   // It reconciles by server id so it never duplicates (WS3).
   useEffect(() => {
-    if (!open || conversationId == null) return;
+    if (conversationId == null) return;
 
     const controller = new AbortController();
     let cancelled = false;
@@ -273,7 +271,7 @@ export function ChatWidget() {
       cancelled = true;
       controller.abort();
     };
-  }, [open, conversationId, refreshKey]);
+  }, [conversationId, refreshKey]);
 
   // Keep the thread (id + bubbles) in localStorage so a page refresh doesn't
   // wipe the conversation or spawn a fresh one on the backend.
@@ -475,16 +473,16 @@ export function ChatWidget() {
   return (
     <div
       id="chat"
-      className="fixed bottom-24 right-4 z-50 md:bottom-6 md:right-6"
+      className="fixed bottom-20 right-4 z-50 lg:bottom-6 lg:right-6"
     >
       {open && (
-        <div className="neo-raised flex h-[420px] w-[320px] flex-col overflow-hidden rounded-modal">
-          <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
+        <div className="anim-pop-in mb-3 flex h-[420px] max-h-[calc(100dvh-9rem)] w-[320px] max-w-[calc(100vw-2rem)] origin-bottom-right flex-col overflow-hidden rounded-card border border-black/10 bg-surface shadow-xl">
+          <div className="flex items-center justify-between border-b border-black/5 px-4 py-3">
             <div>
-              <p className="font-display text-sm font-bold">Sansaaric Stay Assistant</p>
+              <p className="text-sm font-semibold">Sansaaric Stay Assistant</p>
               <p
                 className={`text-xs ${
-                  online ? "text-brand-600 dark:text-brand-300" : "text-accent-500"
+                  online ? "text-emerald-600" : "text-amber-600"
                 }`}
               >
                 &bull; {online ? "Online" : "Offline"}
@@ -496,16 +494,16 @@ export function ChatWidget() {
                 onClick={startNewChat}
                 aria-label="Start a new chat"
                 title="Start a new chat"
-                className="rounded-full p-2 text-ink-soft transition-colors hover:bg-brand-600/10 hover:text-ink"
+                className="text-ink-soft hover:text-ink"
               >
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                &#8634;
               </button>
               <button
                 onClick={close}
                 aria-label="Close chat"
-                className="rounded-full p-2 text-ink-soft transition-colors hover:bg-brand-600/10 hover:text-ink"
+                className="text-ink-soft hover:text-ink"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                &#10006;
               </button>
             </div>
           </div>
@@ -517,13 +515,13 @@ export function ChatWidget() {
             <div ref={endRef} />
           </div>
 
-          <div className="flex flex-wrap gap-1.5 border-t border-border/60 px-3 py-2">
+          <div className="flex flex-wrap gap-1.5 border-t border-black/5 px-3 py-2">
             {suggestedQuestions.map((q) => (
               <button
                 key={q}
                 onClick={() => send(q)}
                 disabled={pending}
-                className="neo-pressed rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-soft transition-opacity hover:text-ink disabled:opacity-50"
+                className="rounded-full bg-black/5 px-2.5 py-1 text-[11px] text-ink-soft hover:bg-black/10 disabled:opacity-50"
               >
                 {q}
               </button>
@@ -535,24 +533,22 @@ export function ChatWidget() {
               e.preventDefault();
               send(draft);
             }}
-            className="flex gap-2 border-t border-border/60 p-2.5"
+            className="flex gap-2 border-t border-black/5 p-2.5"
           >
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               disabled={pending}
               placeholder="Ask about a stay..."
-              aria-label="Ask about a stay"
-              className="neo-pressed min-w-0 flex-1 rounded-full px-3.5 py-2 text-sm text-ink outline-none placeholder:text-ink-soft disabled:opacity-50"
+              className="flex-1 rounded-full border border-black/10 px-3.5 py-2 text-sm outline-none focus:border-brand-500 disabled:opacity-50"
             />
 
             <button
               type="submit"
               disabled={pending}
-              aria-label="Send message"
-              className="btn-primary flex items-center justify-center rounded-full bg-brand-600 p-2.5 text-white hover:bg-brand-700 disabled:opacity-50"
+              className="rounded-full bg-brand-500 px-4 text-sm font-semibold text-white hover:bg-brand-600"
             >
-              <Send className="h-4 w-4" aria-hidden="true" />
+              send
             </button>
           </form>
         </div>
@@ -560,10 +556,10 @@ export function ChatWidget() {
       {!open && (
         <button
           onClick={openChat}
-          className="btn-primary relative flex h-14 w-14 items-center justify-center rounded-full bg-brand-600 text-white hover:bg-brand-700"
+          className="anim-pop-in relative flex h-14 w-14 items-center justify-center rounded-full bg-brand-500 text-white shadow-lg transition-[transform,background-color] duration-200 hover:scale-105 hover:bg-brand-600 active:scale-95 motion-reduce:transition-none"
           aria-label="Open Chat"
         >
-          <MessageCircle className="h-6 w-6" aria-hidden="true" />
+          💬
           {unread > 0 && (
             <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-[11px] font-semibold text-white">
               {unread}

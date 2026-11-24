@@ -69,9 +69,13 @@ cp .env.example .env
 | `SUPABASE_S3_REGION` | no | Default `us-east-1` |
 | `GROQ_API_KEY` | yes | Groq LLM provider |
 | `COHERE_API_KEY` | no | Enables reranking if present (skipped otherwise) |
-| `CHAT_AGENT_ENABLED` | no | `1` (default): chat answers run through the tool-calling agent (live hotel inventory + trained docs); `0` serves the legacy doc-only RAG path |
-| `CHAT_AGENT_BOOKINGS` | no | `1` (default): signed-in guests can ask the agent about their own bookings; `0` hides that tool |
 | `MAX_UPLOAD_SIZE_MB` | no | Per-file upload cap for documents (default `50`) |
+| `SUPABASE_MEDIA_BUCKET` | no | Public hotel-media bucket (default `media`); must be marked public |
+| `SUPABASE_MEDIA_PUBLIC_BASE_URL` | no | Optional CDN/public base overriding the Supabase public URL |
+| `HOTEL_PHOTO_MAX_MB` | no | Max photo size (default `8`) |
+| `HOTEL_VIDEO_MAX_MB` | no | Max video size (default `100`) |
+| `DATA_UPLOAD_MAX_MEMORY_SIZE_MB` | no | Max Django request body (default `110`) |
+| `FILE_UPLOAD_MAX_MEMORY_SIZE_MB` | no | In-memory upload threshold (default `10`) |
 
 ## 2. Install dependencies
 
@@ -122,7 +126,6 @@ The server is available at http://127.0.0.1:8000.
 | `/api/chat/stream` | SSE-streamed answer (POST JSON) | anyone |
 | `/api/recommendations` | Personalized (or popularity) hotel picks | anyone |
 | `/api/recommendations/similar/<id>` | Similar stays for a hotel | anyone |
-| `/api/events` | Batched behavioural tracking events (POST) | anyone, throttled |
 | `/healthz` | Liveness probe (checks DB connectivity) | anyone |
 | `/admin/` | Django admin | staff |
 | `/accounts/login/` | Login | — |
@@ -134,40 +137,12 @@ The server is available at http://127.0.0.1:8000.
 
 ### Recommendations
 
-Hybrid recommender (docs/DESIGN-RECOMMENDATIONS.md is the full spec). Signals
-combine *learned* layers — nightly item–item co-occurrence from bookings,
-reviews and tracked behaviour, plus a 30-day CTR aggregate — with the
-*rule-based* core kept from the previous engine (Bayesian rating, recency
-decay, geo/price/quality similarity). Personalization ramps in with user
-history; cold start falls back to quality + popularity honestly labelled as
-`popular`.
+Hybrid content + collaborative ranking, derived per request from `hotels`,
+`rooms`, `bookings` and `reviews`. There are no recommendation models and no
+migrations. See `recommendations/plan.md` for the full design and rationale.
 
-Event tracking: the frontend beacons `impression`/`view`/`click`/`search`/
-`save`/`unsave` (hotel `item_type`; reels phase-2 registers its own) to:
-
-```
-POST /api/events
-{"events": [{"id": "<uuid>", "item_type": "hotel", "item_id": "42",
-             "action": "click", "context": {"source_surface": "home"}, ...}]}
-```
-
-- Anonymous callers send an `X-Anon-Key` header (a stable localStorage uuid the
-  browser generates; the same key must be reused by the same device). Calls are
-  idempotent by event `id`.
-- Batches are capped at `RECO.MAX_BATCH` (50); exceeding → 400. Two
-  throttle buckets (per user, per anonymous IP) → 429.
-- With Redis configured (`RECO.REDIS_URL`) events buffer there and the
-  `reco_worker` drains them into `recommendations_trackingevent`; when Redis
-  is down events insert straight into Postgres — lost events are worse than a
-  slow POST.
-
-Admin: **Item overrides** (boost/demote a hotel, clamped −1…+1, with a
-mandatory reason) take effect immediately; **metric snapshots** show the
-nightly first-touch-attributed conversion/CTR per surface — the north-star
-booking-conversion report.
-
-`GET /api/recommendations` — personalized picks for a signed-in user, quality +
-popularity (with CTR evidence) for anonymous callers:
+`GET /api/recommendations` — personalized picks for a signed-in user, Bayesian
+quality + review volume for anonymous callers:
 
 ```
 /api/recommendations?limit=8&exclude=3,7&check_in=2026-11-01&check_out=2026-11-05&guests=2
@@ -203,18 +178,51 @@ and `sort=price` are also accepted; unknown values fall back to newest first.
 
 Notes:
 
-- **Ratings are computed live** from `Review`, not read from
-  `Hotel.avg_rating`. That denormalized field is not maintained by any signal
-  in this codebase and is only consulted as a fallback for hotels with zero
-  reviews.
-- **Availability/sold-out is intentionally ignored** (client decision R5):
-  the candidate pool keeps rankable properties regardless of booked-out
-  status; only existence filtering (`room_count > 0`) applies.
-- Results are cached in Redis (`reco:results:*`, `RECO.RESULTS_TTL_SECONDS`,
-  default 300) keyed on the caller's identity, so owners and staff never have
-  their own draft properties cached for anonymous callers. No Redis →
-  every request recomputes (and this deployment is small enough for that to
-  be one annotated SQL pass).
+- **Ratings are computed live** from `Review`. `Hotel.avg_rating` is kept in
+  sync by `reviews.signals` and is only consulted as a fallback for hotels with
+  zero reviews.
+- **Availability is honoured** when `check_in`/`check_out` are supplied. Note
+  that booking *creation* still performs no overlap check — see
+  `recommendations/plan.md`.
+- Results are cached process-locally for `CACHE_TTL_SECONDS` (default 300) and
+  keyed on the caller's identity, so owners and staff never have their own draft
+  properties cached for anonymous callers.
+
+### Hotel media
+
+Hotel photos and videos live in a **separate public bucket** (`media`) so the
+`document` bucket can stay private. Create the bucket in Supabase Storage, mark
+it public, and give the S3 keys the same access as the document bucket. The API
+returns stable public URLs from `SUPABASE_MEDIA_PUBLIC_BASE_URL`, or from
+`{SUPABASE_URL}/storage/v1/object/public/{SUPABASE_MEDIA_BUCKET}` when no
+explicit public base is configured.
+
+Public endpoints:
+
+- `GET /api/hotels/{id}/media` — `{photos: [{id, url, order, alt}], video: {id, url, poster_url} | null}`
+- `GET /api/reels?page=&page_size=` — paginated reels, newest video first. A reel
+  is simply a published hotel with a video; its `id` is the video id.
+
+Staff-only endpoints (JWT + `is_staff`):
+
+- `POST /api/admin/hotels/{id}/photos` — multipart `file`, optional `alt`
+- `DELETE /api/admin/hotels/{id}/photos/{photo_id}`
+- `PATCH /api/admin/hotels/{id}/photos/order` — `{"ids": [...]}` listing every
+  photo id exactly once
+- `POST /api/admin/hotels/{id}/video` — multipart `file`, optional `poster` and
+  `caption`; replaces any existing video
+- `DELETE /api/admin/hotels/{id}/video`
+
+Photos accept `jpg`/`jpeg`/`png`/`webp` up to 8 MB; video accepts `mp4`/`webm`
+up to 100 MB. File type is checked from magic bytes, not the filename. Errors
+are `{"detail": "..."}` with 400 (invalid type), 413 (too large), 401/403
+(auth) or 404 (missing hotel/photo/video).
+
+**Proxy requirement:** any reverse proxy in front of the API must allow request
+bodies of at least 100 MB (e.g. nginx `client_max_body_size 100m`). Gunicorn
+workers may also need a longer timeout for slow uploads. Django's own
+`DATA_UPLOAD_MAX_MEMORY_SIZE` defaults to 110 MB here; lower it only together
+with the upload limits above.
 
 ### Chat API
 
@@ -249,37 +257,6 @@ History-free questions (first turn of a thread, FAQ-style) are served from a
 process-local answer cache (30-minute TTL) to cut LLM spend; follow-up turns
 bypass it automatically.
 
-### Chat agent
-
-The `/api/chat` (and `/api/chat/stream`) answer path runs a tool-calling agent
-(`chat/agent.py`, full spec in `docs/DESIGN-AGENT.md`) on top of the existing
-pipeline. Deterministic intents (greetings, thanks, booking nudges) still
-short-circuit before any LLM call; everything else goes through the agent:
-
-```
-guest question ─► injection screen ─► Groq tool loop
-                                        ├─ search_hotels           (published inventory)
-                                        ├─ get_hotel_details
-                                        ├─ check_availability      (date math vs bookings)
-                                        ├─ search_knowledge_base   (existing doc-RAG)
-                                        └─ get_my_bookings         (signed-in guests only)
-                                     ─► output guardrails (markdown strip,
-                                        rate cross-check, length clamp)
-                                     ─► answer + citations
-```
-
-- Anonymous guests get the public tools only; identity is bound server-side
-  (the model can never address another account's bookings).
-- Signed-in guests additionally get `get_my_bookings` when
-  `CHAT_AGENT_BOOKINGS=1`.
-- Any tool-provider failure falls back to the legacy doc-RAG answer
-  automatically (and the agent disables itself for the process after a
-  permanent provider error).
-- `CHAT_AGENT_ENABLED=0` returns the whole answer path to the previous
-  doc-only behavior, byte-identical.
-- Live-inventory answers are intentionally not cached (stale prices are worse
-  than an extra LLM call); history-free legacy answers keep the cache.
-
 ## Training documents
 
 Documents are managed through the admin app's **Documents** area (staff-only).
@@ -304,9 +281,7 @@ docker compose up --build
 This mounts `./backend` into the container, applies migrations on start, and
 runs the dev server on port 8000 plus a dedicated `trainworker` container (the
 web service explicitly disables its in-process worker so the dedicated one is
-the only trainer), a `reco-worker` container for recommendation training, and
-a Redis service for the event buffer + caches (`REDIS_URL` is wired in
-compose; see `.env.example` for the standalone value). The containers read `./backend/.env`. The backend service
+the only trainer). The containers read `./backend/.env`. The backend service
 has a `/healthz` health-check wired into `docker compose`.
 
 For production the `Dockerfile` runs **gunicorn** (2 workers × 8 threads, 120s
@@ -322,10 +297,9 @@ single-container deployment.
 The suite covers the chat API (validation, rate limiting, cache, streaming,
 history pairing), document ingestion (cleaning, tables, loaders, chunking,
 upload limits, worker claim/staleness), auth (signup/login/refresh/logout,
-password rules, throttle, JWT decode), and recommendations (scoring maths,
-affinity min-max/negative-collapse, cold-start labelling, event intake
-validation and idempotency, contract shapes, nightly training/attribution
- maths, and `sort=recommended`). DB-backed tests need Postgres with
+password rules, throttle, JWT decode), and recommendations (Bayesian rating,
+content and collaborative scoring, cold start, visibility, availability,
+determinism, and `sort=recommended`). DB-backed tests need Postgres with
 pgvector; unit tests run against a plain local install.
 
 ```bash
@@ -355,15 +329,12 @@ backend/
 │       ├── pipeline.py      # run_training orchestration
 │       └── automation.py    # in-process background worker + startup sweep
 ├── recommendations/         # hotel ranking (no models, no migrations)
-│   ├── models.py            # TrackingEvent, ItemOverride, MetricSnapshot (+ migration)
-│   ├── events.py            # Redis event buffer + Postgres fallback, throttling
-│   ├── features.py          # per-hotel features (Bayesian rating) + Redis cache
-│   ├── engines.py           # profiles, context score, co-occurrence affinity, rank/similar
-│   ├── serializers.py       # RecommendationParams parsing + response envelope
-│   ├── training.py          # buffer drain, nightly cooc/CTR/metrics builds
-│   ├── registry.py          # item-type/action contract (reels plug in here)
-│   ├── views.py, urls.py    # ranking endpoints + POST /api/events
-│   └── management/commands/reco_worker.py
+│   ├── plan.md              # design doc: signals, weights, trade-offs
+│   ├── signals.py           # batched per-hotel feature extraction
+│   ├── profiles.py          # user taste vector from bookings + reviews
+│   ├── scoring.py           # content / collaborative / popularity + blend
+│   ├── availability.py      # capacity vs overlapping bookings
+│   └── cache.py             # process-local TTL cache
 ├── templates/               # shared base.html, auth templates
 ├── manage.py
 └── requirements.txt

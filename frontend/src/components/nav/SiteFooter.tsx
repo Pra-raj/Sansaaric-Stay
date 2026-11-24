@@ -26,14 +26,6 @@ const columns = [
         label: "Contact us",
         href: "/contact",
       },
-      {
-        label: "Terms",
-        href: "/terms",
-      },
-      {
-        label: "Privacy",
-        href: "/privacy",
-      },
     ],
   },
   {
@@ -69,13 +61,11 @@ const socialLinks = [
 
 export default function SiteFooter() {
   return (
-    <footer className="border-t border-border/60 bg-surface px-6 pb-28 pt-12 lg:pb-12">
+    <footer className="border-t border-black/5 bg-surface px-6 pb-24 pt-10 lg:pb-10">
       <div className="mx-auto flex max-w-6xl flex-wrap justify-between gap-10">
         <div className="max-w-xs">
-          <p className="font-display text-lg font-bold text-brand-700 dark:text-brand-300">
-            Sansaaric Stay
-          </p>
-          <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+          <p className="text-lg font-bold text-brand-600">Sansaaric Stay</p>
+          <p className="mt-2 text-sm text-ink-soft">
             Discover independently owned hotels, resorts, and homestays across
             Nepal through short video, then book online.
           </p>
@@ -86,7 +76,7 @@ export default function SiteFooter() {
                 key={s.label}
                 href={s.href}
                 aria-label={s.label}
-                className="neo-sm neo-pressable flex h-9 w-9 items-center justify-center rounded-full text-ink-soft hover:text-brand-700"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-border/10 text-ink-soft transition-colors hover:border-brand-500 hover:text-brand-600"
               >
                 <s.icon className="h-4 w-4" />
               </a>
@@ -103,7 +93,7 @@ export default function SiteFooter() {
                 <Link
                   key={link.href}
                   href={link.href}
-                  className="block py-1 text-sm text-ink hover:text-brand-700 dark:hover:text-brand-300"
+                  className="block py-1 text-sm text-ink hover:text-brand-600"
                 >
                   {link.label}
                 </Link>
@@ -112,8 +102,8 @@ export default function SiteFooter() {
           ))}
         </div>
       </div>
-      <div className="mx-auto mt-12 max-w-6xl border-t border-border/60 pt-6">
-        <p className="text-center text-xs text-ink-soft">
+      <div className="mt-16 flex flex-col justify-between gap-3 border-t border-black/10 pt-6 text-xs text-white/35 sm:flex-row">
+        <p className="mx-auto mt-8 max-w-6xl text-xs text-ink-soft">
           &copy; {new Date().getFullYear()} Sansaaric Stay. All rights reserved.
         </p>
       </div>

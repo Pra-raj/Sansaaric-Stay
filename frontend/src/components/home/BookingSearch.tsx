@@ -5,9 +5,9 @@ function BookingSearch() {
   return (
     <form
       action="/search"
-      className="neo-raised relative mx-auto mt-8 grid w-full max-w-4xl grid-cols-1 gap-2 rounded-field p-2 text-left sm:rounded-full lg:grid-cols-[1.45fr_1fr_1fr_auto]"
+      className="relative mx-auto mt-8 grid w-full max-w-4xl grid-cols-1 rounded-4xl border border-brand-100 bg-surface p-2 text-left shadow-xl lg:grid-cols-[1.45fr_1fr_1fr_auto]"
     >
-      <label className="flex min-h-16 items-center gap-3 border-b border-border/70 px-4 lg:border-b-0 lg:border-r">
+      <label className="flex min-h-16 items-center gap-3 border-b border-brand-100 px-4 lg:border-b-0 lg:border-r">
         <MapPin
           className="h-4 w-4 shrink-0 text-brand-600"
           aria-hidden="true"
@@ -24,7 +24,7 @@ function BookingSearch() {
           />
         </span>
       </label>
-      <label className="flex min-h-16 items-center gap-3 border-b border-border/70 px-4 lg:border-b-0 lg:border-r">
+      <label className="flex min-h-16 items-center gap-3 border-b border-brand-100 px-4 lg:border-b-0 lg:border-r">
         <CalendarDays
           className="h-4 w-4 shrink-0 text-brand-600"
           aria-hidden="true"
@@ -60,7 +60,7 @@ function BookingSearch() {
       </label>
       <button
         type="submit"
-        className="btn-primary flex min-h-16 items-center justify-center gap-2 rounded-field bg-brand-600 px-7 text-sm font-semibold text-white hover:bg-brand-700 sm:rounded-full"
+        className="flex min-h-16 items-center justify-center gap-2 rounded-4xl bg-brand-600 px-7 text-sm font-semibold text-white transition-colors hover:bg-brand-700"
       >
         <Search className="h-5 w-5" aria-hidden="true" />
         Search

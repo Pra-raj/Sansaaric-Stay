@@ -1,14 +1,14 @@
 "use client";
 
 import { useState, type ChangeEvent } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
+import PasswordInput from "@/components/ui/PasswordInput";
 import { Avatar } from "@/components/ui/Avatar";
 import { AccountSidebar } from "./AccountSidebar";
 import { useAuth } from "@/lib/auth-context";
-import { LoginGate } from "./LoginGate";
+import { useAuthModal } from "@/lib/auth-modal-context";
 import {
   getPasswordError,
   getPasswordLengthError,
@@ -27,6 +27,7 @@ const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2MB — keeps localStorage usage san
  */
 export function SettingsView() {
   const { isLoggedIn, user, logOut, updateProfile } = useAuth();
+  const { openLogin } = useAuthModal();
   const router = useRouter();
 
   const [name, setName] = useState(user?.name ?? "");
@@ -51,7 +52,17 @@ export function SettingsView() {
   const canDelete = deletePassword.trim().length >= MIN_PASSWORD_LEN;
 
   if (!isLoggedIn || !user) {
-    return <LoginGate icon="settings" title="Log in to view settings" />;
+    return (
+      <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">
+          🔒
+        </div>
+        <h1 className="text-2xl font-bold">Log in to view settings</h1>
+        <Button className="mt-6" onClick={openLogin}>
+          Log in
+        </Button>
+      </div>
+    );
   }
 
   function handlePhotoChange(e: ChangeEvent<HTMLInputElement>) {
@@ -132,23 +143,21 @@ export function SettingsView() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8">
+    <div className="mx-auto max-w-6xl px-4 py-8">
       <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
         <AccountSidebar user={user} />
 
-        <div className="max-w-xl space-y-6">
-          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">
-            Settings
-          </h1>
+        <div className="max-w-xl space-y-8">
+          <h1 className="text-2xl font-bold">Settings</h1>
 
           {/* Profile */}
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-4 font-bold">Profile</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Profile</h2>
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="flex items-center gap-4">
                 <Avatar user={{ name, email, initials: name.trim().charAt(0).toUpperCase() || "?", photoUrl: photoPreview }} size={56} />
                 <div>
-                  <label className="block cursor-pointer text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300">
+                  <label className="block cursor-pointer text-sm font-semibold text-brand-600">
                     Change photo
                     <input type="file" accept="image/*" onChange={handlePhotoChange} className="hidden" />
                   </label>
@@ -161,35 +170,32 @@ export function SettingsView() {
               {profileError && <p className="text-xs font-medium text-red-600">{profileError}</p>}
               <div className="flex items-center gap-3">
                 <Button type="submit">Save profile</Button>
-                {profileSaved && <span className="text-sm font-medium text-brand-700 dark:text-brand-300">Saved.</span>}
+                {profileSaved && <span className="text-sm font-medium text-emerald-600">Saved.</span>}
               </div>
             </form>
           </section>
 
           {/* Password */}
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-4 font-bold">Change password</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Change password</h2>
             <form onSubmit={handleChangePassword} className="space-y-4">
-              <Input
+              <PasswordInput
                 id="settings-current-password"
                 label="Current password"
-                type="password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 required
               />
-              <Input
+              <PasswordInput
                 id="settings-new-password"
                 label={`New password (min. ${MIN_PASSWORD_LEN} characters)`}
-                type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
               />
-              <Input
+              <PasswordInput
                 id="settings-confirm-password"
                 label="Confirm new password"
-                type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
@@ -197,63 +203,57 @@ export function SettingsView() {
               {passwordError && <p className="text-xs font-medium text-red-600">{passwordError}</p>}
               <div className="flex items-center gap-3">
                 <Button type="submit">Update password</Button>
-                {passwordSaved && <span className="text-sm font-medium text-brand-700 dark:text-brand-300">Password updated.</span>}
+                {passwordSaved && <span className="text-sm font-medium text-emerald-600">Password updated.</span>}
               </div>
             </form>
           </section>
 
           {/* Notifications */}
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-4 font-bold">Notifications</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Notifications</h2>
             <div className="space-y-3">
-              <label className="flex cursor-pointer items-center justify-between text-sm">
+              <label className="flex items-center justify-between text-sm">
                 <span>Booking updates &amp; confirmations</span>
                 <input
                   type="checkbox"
                   checked={bookingUpdates}
                   onChange={(e) => setBookingUpdates(e.target.checked)}
-                  className="h-5 w-5 accent-brand-600"
+                  className="h-4 w-4"
                 />
               </label>
-              <label className="flex cursor-pointer items-center justify-between text-sm">
+              <label className="flex items-center justify-between text-sm">
                 <span>Deals &amp; offers</span>
                 <input
                   type="checkbox"
                   checked={dealsAndOffers}
                   onChange={(e) => setDealsAndOffers(e.target.checked)}
-                  className="h-5 w-5 accent-brand-600"
+                  className="h-4 w-4"
                 />
               </label>
             </div>
           </section>
 
           {/* Payment methods placeholder */}
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-1 font-bold">Payment methods</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-1 font-semibold">Payment methods</h2>
             <p className="text-sm text-ink-soft">
-              Manage your saved cards and wallets on the{" "}
-              <Link
-                href="/account/payment-methods"
-                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
-              >
-                payment methods page
-              </Link>
-              .
+              No saved payment methods yet. You&apos;ll be able to save a card here once real
+              payment is connected.
             </p>
           </section>
 
           {/* Session */}
-          <section className="neo-raised rounded-card p-5">
-            <h2 className="mb-4 font-bold">Session</h2>
+          <section className="rounded-card border border-border/10 bg-surface p-5">
+            <h2 className="mb-4 font-semibold">Session</h2>
             <Button variant="ghost" onClick={handleLogout}>
               Log out
             </Button>
           </section>
 
           {/* Danger zone */}
-          <section className="rounded-card border border-red-300/60 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950/40">
-            <h2 className="mb-1 font-bold text-red-700 dark:text-red-300">Delete account</h2>
-            <p className="mb-4 text-sm text-red-700/80 dark:text-red-300/80">
+          <section className="rounded-card border border-red-200 bg-red-50 p-5">
+            <h2 className="mb-1 font-semibold text-red-700">Delete account</h2>
+            <p className="mb-4 text-sm text-red-700/80">
               This permanently deletes your account and booking history. This can&apos;t be undone.
             </p>
             {confirmingDelete ? (
@@ -264,10 +264,9 @@ export function SettingsView() {
                 }}
                 className="space-y-3"
               >
-                <Input
+                <PasswordInput
                   id="delete-account-password"
                   label="Enter your password to confirm"
-                  type="password"
                   placeholder="••••••••"
                   value={deletePassword}
                   onChange={(e) => setDeletePassword(e.target.value)}

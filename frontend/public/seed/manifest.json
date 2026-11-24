@@ -9,172 +9,23 @@
  "Lumbini Peace Apartment": "lumbini-peace-apartment",
  "Kathmandu Boutique Stay": "kathmandu-boutique-stay",
  "Old Mountain Lodge": "old-mountain-lodge",
- "Bhaktapur Village Resort": {
-  "images": [
-   "https://live.staticflickr.com/7119/7438985578_a337546998_b.jpg",
-   "https://live.staticflickr.com/2873/9300981600_11deb42fe2_b.jpg",
-   "https://live.staticflickr.com/5053/5388662544_9e6441ee70_b.jpg"
-  ],
-  "video": "/seed/hero/1.mp4",
-  "tags": [
-   "Valley view",
-   "Swimming pool",
-   "Family-run"
-  ],
-  "amenities": [
-   "Swimming pool",
-   "Local organic food",
-   "Hiking viewpoint",
-   "Yoga space",
-   "Free Wi-Fi",
-   "Parking"
-  ]
- },
- "Jantidhunga Homestay": {
-  "images": [
-   "https://live.staticflickr.com/7086/7357413864_f7036a140a_b.jpg",
-   "https://upload.wikimedia.org/wikipedia/commons/6/60/Nepali_dal-bhat-tarkari.jpg",
-   "https://upload.wikimedia.org/wikipedia/commons/b/b9/Himalayas_village.jpg"
-  ],
-  "video": "/seed/hero/2.mp4",
-  "tags": [
-   "Mountain view",
-   "Organic food",
-   "Family-run"
-  ],
-  "amenities": [
-   "Home-cooked meals",
-   "Mountain view",
-   "Free Wi-Fi",
-   "Parking",
-   "Garden"
-  ]
- },
- "The Local Vibes Dhulikhel": {
-  "images": [
-   "https://live.staticflickr.com/3222/3127222443_689cccd686_b.jpg",
-   "https://live.staticflickr.com/5294/5388046113_48d973bd16_b.jpg",
-   "https://live.staticflickr.com/3083/2570517055_a58edf2ca5_b.jpg"
-  ],
-  "video": "/seed/hero/3.mp4",
-  "tags": [
-   "Sunrise view",
-   "Himalaya view",
-   "Homestay"
-  ],
-  "amenities": [
-   "Sunrise viewpoint",
-   "Breakfast included",
-   "Free Wi-Fi",
-   "Parking"
-  ]
- },
- "Kushadevi Homestay": {
-  "images": [
-   "https://live.staticflickr.com/21/91690269_04f8453279_b.jpg",
-   "https://live.staticflickr.com/7438/11770681445_41fc12f38b_b.jpg",
-   "https://live.staticflickr.com/7381/9220148369_f6cc510672_b.jpg"
-  ],
-  "video": "/seed/hero/1.mp4",
-  "tags": [
-   "Village stay",
-   "Family-run"
-  ],
-  "amenities": [
-   "Home-cooked meals",
-   "Free Wi-Fi",
-   "Garden"
-  ]
- },
- "Lele Private Villa": {
-  "images": [
-   "https://live.staticflickr.com/2835/13844857073_54b88cfe6a_b.jpg",
-   "https://live.staticflickr.com/7275/7439102158_24f1190835_b.jpg",
-   "https://live.staticflickr.com/3192/2638987625_9fc063062f_b.jpg"
-  ],
-  "video": "/seed/hero/2.mp4",
-  "tags": [
-   "Private villa",
-   "Whole property"
-  ],
-  "amenities": [
-   "Whole villa",
-   "Kitchen",
-   "Free Wi-Fi",
-   "Parking",
-   "Mountain view"
-  ]
- },
- "Kurintar Riverside Retreat": {
-  "images": [
-   "https://upload.wikimedia.org/wikipedia/commons/b/b7/Trishuli_River_at_Malekhu.jpg",
-   "https://live.staticflickr.com/7308/13979927747_c99c76372c_b.jpg",
-   "https://live.staticflickr.com/7327/26266709614_89291012de_b.jpg"
-  ],
-  "video": "/seed/hero/3.mp4",
-  "tags": [
-   "Riverside",
-   "Retreat"
-  ],
-  "amenities": [
-   "River view",
-   "Restaurant",
-   "Free Wi-Fi",
-   "Parking"
-  ]
- },
- "Sangla Riverside Retreat": {
-  "images": [
-   "https://live.staticflickr.com/7136/7116245135_ffbf676332_b.jpg",
-   "https://live.staticflickr.com/7519/15664684290_f0c05226b9_b.jpg",
-   "https://live.staticflickr.com/9/68974115_f923dd93a5_b.jpg"
-  ],
-  "video": "/seed/hero/1.mp4",
-  "tags": [
-   "Riverside",
-   "Peaceful"
-  ],
-  "amenities": [
-   "River view",
-   "Home-cooked meals",
-   "Free Wi-Fi"
-  ]
- },
- "National Mount View Resort": {
-  "images": [
-   "https://live.staticflickr.com/2620/4071107516_7bf2fe5c7e_b.jpg",
-   "https://live.staticflickr.com/7432/8727346660_a667048919_b.jpg",
-   "https://live.staticflickr.com/8276/8697137123_6136881373_b.jpg"
-  ],
-  "video": "/seed/hero/2.mp4",
-  "tags": [
-   "Mountain view",
-   "Family-friendly"
-  ],
-  "amenities": [
-   "Mountain view",
-   "Restaurant",
-   "Free Wi-Fi",
-   "Parking"
-  ]
- },
- "Kathmandu Getaway Resort": {
-  "images": [
-   "https://upload.wikimedia.org/wikipedia/commons/b/b2/Koh_Samui_Luxury_Villa_Pool.jpg",
-   "https://live.staticflickr.com/5102/5689790079_2ab637553a_b.jpg",
-   "https://live.staticflickr.com/7355/11368483903_7c89d81712_b.jpg"
-  ],
-  "video": "/seed/hero/3.mp4",
-  "tags": [
-   "Private villa",
-   "Couples",
-   "Groups"
-  ],
-  "amenities": [
-   "Whole house",
-   "Kitchen",
-   "Free Wi-Fi",
-   "Parking"
-  ]
- }
+ "Phewa View Resort": "phewa-view-resort",
+ "Fishtail Mountain Lodge": "fishtail-mountain-lodge",
+ "Damside Garden Homestay": "damside-garden-homestay",
+ "Annapurna Panorama Hotel": "annapurna-panorama-hotel",
+ "Sarangkot Sunrise Villa": "sarangkot-sunrise-villa",
+ "Boudha Stupa Guesthouse": "boudha-stupa-guesthouse",
+ "Patan Durbar Heritage Hotel": "patan-durbar-heritage-hotel",
+ "Swayambhu Hilltop Apartment": "swayambhu-hilltop-apartment",
+ "Kathmandu Budget Hostel": "kathmandu-budget-hostel",
+ "Valley Courtyard Inn": "valley-courtyard-inn",
+ "Rapti River Resort": "rapti-river-resort",
+ "Sauraha Tharu Homestay": "sauraha-tharu-homestay",
+ "Safari Edge Lodge": "safari-edge-lodge",
+ "Himalayan View Cottage": "himalayan-view-cottage",
+ "Nagarkot Cloud Homestay": "nagarkot-cloud-homestay",
+ "Monastery Zone Guesthouse": "monastery-zone-guesthouse",
+ "Siddhartha Garden Hotel": "siddhartha-garden-hotel",
+ "Thani Mai Homestay": "thani-mai-homestay",
+ "Gurung Heritage Lodge": "gurung-heritage-lodge"
 }

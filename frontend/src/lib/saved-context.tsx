@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-} from "react";
-import { postEvent, surfaceFromLocation } from "@/lib/events";
+import { createContext, useContext, useMemo, useState } from "react";
 
 interface SavedContextValue {
   savedIds: string[];
@@ -27,27 +20,15 @@ export function SavedProvider({ children }: { children: React.ReactNode }) {
     }
   });
 
-  // toggleSaved reads the persisted list (localStorage is written on every
-  // toggle), so sequential toggles in the same tick see each other's writes,
-  // and the callback stays stable without closing over state.
-  const toggleSaved = useCallback((hotelId: string) => {
-    let current: string[] = [];
-    try {
-      current = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    } catch {
-      current = [];
-    }
-    const wasSaved = current.includes(hotelId);
-    const next = wasSaved
-      ? current.filter((id) => id !== hotelId)
-      : [...current, hotelId];
-    // The local list stays the source of truth; the event syncs the signal.
-    setSavedIds(next);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    postEvent(wasSaved ? "unsave" : "save", hotelId, {
-      source_surface: surfaceFromLocation(),
+  function toggleSaved(hotelId: string) {
+    setSavedIds((prev) => {
+      const next = prev.includes(hotelId)
+        ? prev.filter((id) => id !== hotelId)
+        : [...prev, hotelId];
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
     });
-  }, []);
+  }
 
   const value = useMemo<SavedContextValue>(
     () => ({
@@ -55,7 +36,7 @@ export function SavedProvider({ children }: { children: React.ReactNode }) {
       isSaved: (hotelId: string) => savedIds.includes(hotelId),
       toggleSaved,
     }),
-    [savedIds, toggleSaved],
+    [savedIds],
   );
   return (
     <SavedContext.Provider value={value}>{children}</SavedContext.Provider>

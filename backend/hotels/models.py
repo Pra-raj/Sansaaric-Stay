@@ -3,6 +3,13 @@ import uuid
 from django.conf import settings
 from django.db import models
 
+from .media import (
+    hotel_media_storage,
+    photo_upload_to,
+    poster_upload_to,
+    video_upload_to,
+)
+
 
 class Location(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -56,6 +63,7 @@ class Hotel(models.Model):
     status = models.CharField(
         max_length=16, choices=STATUS_CHOICES, default=STATUS_DRAFT, db_index=True
     )
+    amenities = models.JSONField(default=list, blank=True)
     avg_rating = models.DecimalField(max_digits=3, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -65,3 +73,37 @@ class Hotel(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class HotelPhoto(models.Model):
+    hotel = models.ForeignKey(Hotel, on_delete=models.CASCADE, related_name="photos")
+    file = models.FileField(
+        upload_to=photo_upload_to, storage=hotel_media_storage, max_length=500
+    )
+    order = models.PositiveIntegerField(default=0)
+    alt = models.CharField(max_length=300, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["order", "created_at"]
+
+    def __str__(self):
+        return f"{self.hotel.name} photo {self.pk}"
+
+
+class HotelVideo(models.Model):
+    hotel = models.OneToOneField(
+        Hotel, on_delete=models.CASCADE, related_name="video"
+    )
+    file = models.FileField(
+        upload_to=video_upload_to, storage=hotel_media_storage, max_length=500
+    )
+    poster = models.FileField(
+        upload_to=poster_upload_to, storage=hotel_media_storage,
+        max_length=500, blank=True,
+    )
+    caption = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.hotel.name} video"

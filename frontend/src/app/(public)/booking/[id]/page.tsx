@@ -1,15 +1,14 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Lock } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
 import StepIndicator from "@/components/booking/StepIndicator";
 import BookingSummary from "@/components/booking/BookingSummary";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { createBooking, getHotelById } from "@/lib/api-client";
+import { createBooking, getHotelById, getHotelRooms, type Room } from "@/lib/api-client";
 import { isDateRangeValid, nightsBetween, todayISO } from "@/lib/date-utils";
 import { isValidEmail } from "@/lib/validation";
 import { useAuth } from "@/lib/auth-context";
@@ -30,6 +29,8 @@ export default function BookingFlowPage({
 
   const [hotel, setHotel] = useState<Hotel | null>(null);
   const [hotelLoading, setHotelLoading] = useState(true);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [roomId, setRoomId] = useState("");
 
   const [step, setStep] = useState(1);
   const [step1Attempted, setStep1Attempted] = useState(false);
@@ -65,6 +66,13 @@ export default function BookingFlowPage({
         setHotelLoading(false);
       }
     });
+    getHotelRooms(id).then((list) => {
+      if (cancelled) return;
+      setRooms(list);
+      // Pre-select the cheapest room.
+      const cheapest = [...list].sort((a, b) => a.price - b.price)[0];
+      if (cheapest) setRoomId(cheapest.id);
+    });
     return () => {
       cancelled = true;
     };
@@ -72,7 +80,7 @@ export default function BookingFlowPage({
 
   if (hotelLoading) {
     return (
-      <div className="mx-auto max-w-7xl px-4 py-8">
+      <div className="mx-auto max-w-6xl px-4 py-8">
         <Skeleton className="mb-8 h-6 w-64" />
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
           <Skeleton className="h-96 rounded-card" />
@@ -89,12 +97,10 @@ export default function BookingFlowPage({
   if (!isLoggedIn) {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
-        <span className="neo-sm mb-5 flex h-14 w-14 items-center justify-center rounded-full text-brand-700 dark:text-brand-300">
-          <Lock className="h-6 w-6" aria-hidden="true" />
-        </span>
-        <h1 className="text-balance text-2xl font-bold tracking-tight md:text-3xl">
-          Log in to book {hotel.name}
-        </h1>
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">
+          🔒
+        </div>
+        <h1 className="text-2xl font-bold">Log in to book {hotel.name}</h1>
         <p className="mt-2 max-w-sm text-sm text-ink-soft">
           Create a free account or log in to pick dates, add guest details, and
           pay.
@@ -109,8 +115,21 @@ export default function BookingFlowPage({
   const guests = parseInt(guestsInput, 10) || 0;
   const nights = nightsBetween(checkIn, checkOut);
   const dateRangeValid = isDateRangeValid(checkIn, checkOut);
-  const guestsValid = guests >= 1 && guests <= MAX_GUESTS;
-  const step1Valid = dateRangeValid && guestsValid;
+  const room = rooms.find((r) => r.id === roomId) ?? null;
+  const maxGuests = room ? Math.min(room.maxGuests, MAX_GUESTS) : MAX_GUESTS;
+  const guestsValid = guests >= 1 && guests <= maxGuests;
+  const roomValid = rooms.length === 0 || room !== null;
+  const step1Valid = dateRangeValid && guestsValid && roomValid;
+  const checkInError = !checkIn
+    ? "Check-in date is required."
+    : checkIn < todayISO()
+      ? "Check-in cannot be in the past."
+      : "";
+  const checkOutError = !checkOut
+    ? "Check-out date is required."
+    : checkIn && checkOut <= checkIn
+      ? "Check-out must be after check-in."
+      : "";
 
   const nameValid = fullName.trim().length > 1;
   const emailValid = isValidEmail(email);
@@ -118,7 +137,8 @@ export default function BookingFlowPage({
   const step2Valid = nameValid && emailValid && phoneValid;
 
   const serviceFee = 250;
-  const total = hotel.startingPrice * Math.max(nights, 1) + serviceFee;
+  const nightly = room ? room.price : hotel.startingPrice;
+  const total = nightly * Math.max(nights, 1) + serviceFee;
 
   const draft: BookingDraft = {
     hotelId: hotel.id,
@@ -127,7 +147,7 @@ export default function BookingFlowPage({
     checkOut: checkOut || "Not selected",
     guests,
     nights: Math.max(nights, 1),
-    pricePerNight: hotel.startingPrice,
+    pricePerNight: nightly,
     serviceFee,
     total,
   };
@@ -156,6 +176,7 @@ export default function BookingFlowPage({
     try {
       const booking = await createBooking({
         hotelId: hotel!.id,
+        roomId: roomId || undefined,
         checkIn,
         checkOut,
         guests,
@@ -178,16 +199,38 @@ export default function BookingFlowPage({
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8">
+    <div className="mx-auto max-w-6xl px-4 py-8">
       <div className="mb-8">
         <StepIndicator current={step} />
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[1fr_360px]">
-        <div className="neo-raised rounded-card p-6">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
+        <div className="rounded-card border border-border bg-surface p-6">
           {step === 1 && (
             <div className="space-y-4">
               <h2 className="text-lg font-semibold">Trip details</h2>
+              {rooms.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="room"
+                    className="text-xs font-semibold uppercase tracking-wide text-ink-soft"
+                  >
+                    Room
+                  </label>
+                  <select
+                    id="room"
+                    value={roomId}
+                    onChange={(e) => setRoomId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-surface px-3.5 py-2.5 text-sm text-ink outline-none focus:border-brand-500"
+                  >
+                    {rooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} — NPR {r.price.toLocaleString()} / night (up to {r.maxGuests} guests)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <Input
                   id="checkin"
@@ -196,7 +239,7 @@ export default function BookingFlowPage({
                   min={todayISO()}
                   value={checkIn}
                   onChange={(e) => setCheckIn(e.target.value)}
-                  error={step1Attempted && !checkIn}
+                  error={step1Attempted && !!checkInError}
                   required
                 />
                 <Input
@@ -206,27 +249,37 @@ export default function BookingFlowPage({
                   min={checkIn || todayISO()}
                   value={checkOut}
                   onChange={(e) => setCheckOut(e.target.value)}
-                  error={step1Attempted && !checkOut}
+                  error={step1Attempted && !!checkOutError}
                   required
                 />
               </div>
+              {step1Attempted && (checkInError || checkOutError) && (
+                <div className="space-y-1">
+                  {checkInError && (
+                    <p className="text-xs font-medium text-red-600">{checkInError}</p>
+                  )}
+                  {checkOutError && (
+                    <p className="text-xs font-medium text-red-600">{checkOutError}</p>
+                  )}
+                </div>
+              )}
               <Input
                 id="guests"
                 label="Guests"
                 type="number"
                 min={1}
-                max={MAX_GUESTS}
+                max={maxGuests}
                 value={guestsInput}
                 onChange={(e) =>
                   setGuestsInput(e.target.value.replace(/[^\d]/g, ""))
                 }
                 error={step1Attempted && !guestsValid}
               />
-              {step1Attempted && guestsInput !== "" && !guestsValid && (
+              {step1Attempted && !guestsValid && (
                 <p className="text-xs font-medium text-red-600">
                   {guests < 1
                     ? "Enter at least 1 guest."
-                    : `Enter no more than ${MAX_GUESTS} guests.`}
+                    : `This room fits at most ${maxGuests} guests.`}
                 </p>
               )}
             </div>
@@ -244,6 +297,11 @@ export default function BookingFlowPage({
                 error={step2Attempted && !nameValid}
                 required
               />
+              {step2Attempted && !nameValid && (
+                <p className="text-xs font-medium text-red-600">
+                  Enter your full name.
+                </p>
+              )}
               <Input
                 id="email"
                 label="Email"
@@ -254,6 +312,11 @@ export default function BookingFlowPage({
                 error={step2Attempted && !email}
                 required
               />
+              {step2Attempted && email.length === 0 && (
+                <p className="text-xs font-medium text-red-600">
+                  Email is required.
+                </p>
+              )}
               {step2Attempted && email.length > 0 && !emailValid && (
                 <p className="text-xs font-medium text-red-600">
                   Enter a valid email address.
@@ -272,6 +335,11 @@ export default function BookingFlowPage({
                 error={step2Attempted && !phone}
                 required
               />
+              {step2Attempted && phone.length === 0 && (
+                <p className="text-xs font-medium text-red-600">
+                  Phone number is required.
+                </p>
+              )}
               {step2Attempted && phone.length > 0 && !phoneValid && (
                 <p className="text-xs font-medium text-red-600">
                   Enter a valid phone number.
@@ -289,10 +357,10 @@ export default function BookingFlowPage({
                   return (
                     <label
                       key={method}
-                      className={`relative flex cursor-pointer flex-col items-center gap-2 rounded-field p-4 text-sm font-semibold transition-all ${
+                      className={`relative flex cursor-pointer flex-col items-center gap-2 rounded-lg border p-4 text-sm font-semibold transition-colors ${
                         isSelected
-                          ? "bg-brand-600 text-white shadow-[inset_4px_4px_10px_rgb(0_0_0/0.3)]"
-                          : "neo-sm neo-pressable text-ink"
+                          ? "border-brand-500 bg-brand-500/10"
+                          : "border-border bg-surface"
                       }`}
                     >
                       <input
@@ -304,9 +372,8 @@ export default function BookingFlowPage({
                       />
                       {method}
                       {isSelected && (
-                        <Check
-                          className="absolute right-2 top-2 h-4 w-4"
-                          strokeWidth={3}
+                        <CheckCircle2
+                          className="absolute right-2 top-2 h-4 w-4 text-brand-500"
                           aria-hidden="true"
                         />
                       )}
@@ -330,14 +397,7 @@ export default function BookingFlowPage({
                     agreeError ? "border-red-500" : "border-border"
                   }`}
                 />
-                I agree to the property&apos;s{" "}
-                <Link
-                  href="/cancellation-policy"
-                  className="font-semibold text-brand-700 underline decoration-brand-700/40 underline-offset-2 hover:text-brand-600 dark:text-brand-300"
-                >
-                  cancellation policy
-                </Link>
-                .
+                I agree to the property&apos;s cancellation policy.
               </label>
               {agreeError && (
                 <p className="text-xs font-medium text-red-600">
@@ -354,16 +414,16 @@ export default function BookingFlowPage({
 
           {step === 4 && (
             <div className="space-y-3 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-brand-600 text-white shadow-[inset_3px_3px_8px_rgb(0_0_0/0.3)]">
-                <Check className="h-7 w-7" strokeWidth={3} aria-hidden="true" />
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-2xl text-emerald-600">
+                ✓
               </div>
-              <h2 className="text-lg font-bold">Booking confirmed</h2>
-              <p className="mx-auto max-w-sm text-sm leading-relaxed text-ink-soft">
+              <h2 className="text-lg font-semibold">Booking confirmed</h2>
+              <p className="text-sm text-ink-soft">
                 A confirmation has been sent to your email with your booking
                 reference.
               </p>
               {bookingReference && (
-                <p className="tnum neo-pressed mx-auto w-fit rounded-full px-4 py-1.5 text-sm font-semibold text-ink">
+                <p className="font-mono text-sm text-ink-soft">
                   Reference: {bookingReference}
                 </p>
               )}

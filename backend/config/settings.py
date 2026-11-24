@@ -65,11 +65,11 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    'corsheaders.middleware.CorsMiddleware',
     'chat.middleware.RequestLoggingMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -77,14 +77,6 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
-
-# Chat agent (docs/DESIGN-AGENT.md). CHAT_AGENT_ENABLED disables the
-# tool-calling loop and serves the legacy doc-RAG path unchanged. When the
-# agent hits a permanent provider error it disables itself for the process
-# lifetime (same effect, discovered at runtime). CHAT_AGENT_BOOKINGS gates the
-# tier-gated get_my_bookings tool for authenticated guests.
-CHAT_AGENT_ENABLED = os.getenv("CHAT_AGENT_ENABLED", "1") == "1"
-CHAT_AGENT_BOOKINGS = os.getenv("CHAT_AGENT_BOOKINGS", "1") == "1"
 
 ROOT_URLCONF = 'config.urls'
 
@@ -143,6 +135,20 @@ STORAGES = {
             "querystring_auth": True,
         },
     },
+    "media": {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "endpoint_url": os.getenv("SUPABASE_S3_ENDPOINT"),
+            "access_key": os.getenv("SUPABASE_S3_ACCESS_KEY"),
+            "secret_key": os.getenv("SUPABASE_S3_SECRET_KEY"),
+            "bucket_name": os.getenv("SUPABASE_MEDIA_BUCKET", "media"),
+            "region_name": os.getenv("SUPABASE_S3_REGION", "us-east-1"),
+            "signature_version": "s3v4",
+            "default_acl": None,
+            "file_overwrite": False,
+            "querystring_auth": False,
+        },
+    },
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
@@ -155,6 +161,14 @@ if "test" in sys.argv:
     STORAGES["staticfiles"] = {
         "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
     }
+
+# Hotel media — photos and tour videos live in their own public bucket.
+SUPABASE_MEDIA_BUCKET = os.getenv("SUPABASE_MEDIA_BUCKET", "media")
+SUPABASE_MEDIA_PUBLIC_BASE_URL = os.getenv("SUPABASE_MEDIA_PUBLIC_BASE_URL", "").rstrip("/")
+HOTEL_PHOTO_MAX_BYTES = int(os.getenv("HOTEL_PHOTO_MAX_MB", "8")) * 1024 * 1024
+HOTEL_VIDEO_MAX_BYTES = int(os.getenv("HOTEL_VIDEO_MAX_MB", "100")) * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv("DATA_UPLOAD_MAX_MEMORY_SIZE_MB", "110")) * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv("FILE_UPLOAD_MAX_MEMORY_SIZE_MB", "10")) * 1024 * 1024
 
 
 # Password validation
@@ -251,10 +265,42 @@ LOGGING = {
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-# Dev backend prints emails (e.g. password reset) to the console. Override with
-# EMAIL_BACKEND in production (e.g. django.core.mail.backends.smtp.EmailBackend).
+# Defaults to the console backend (emails, e.g. password resets, are printed in
+# the Django terminal). Set EMAIL_BACKEND + EMAIL_HOST* in the environment to
+# send real mail.
 
-EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+EMAIL_BACKEND = os.getenv(
+    "EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend"
+)
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "webmaster@localhost")
+SERVER_EMAIL = os.getenv("SERVER_EMAIL", DEFAULT_FROM_EMAIL)
+EMAIL_HOST = os.getenv("EMAIL_HOST", "")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "1").lower() in ("1", "true")
+# TLS and SSL are mutually exclusive; set EMAIL_USE_SSL=1 only for port 465.
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0").lower() in ("1", "true")
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "10"))
+
+# Browser-visible origin used to build password-reset links. In Docker this is
+# the frontend container's public URL, not the backend's.
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+
+# Reset links are single-use and short-lived (Django's default is 3 days).
+PASSWORD_RESET_TIMEOUT = 60 * 60
+
+# Signup confirmation codes: lifespan, wrong-guess budget, and how long the
+# client must wait before another code can be emailed for the same account.
+EMAIL_VERIFICATION_TIMEOUT_MINUTES = int(
+    os.getenv("EMAIL_VERIFICATION_TIMEOUT_MINUTES", "15")
+)
+EMAIL_VERIFICATION_MAX_ATTEMPTS = int(
+    os.getenv("EMAIL_VERIFICATION_MAX_ATTEMPTS", "5")
+)
+EMAIL_VERIFICATION_RESEND_SECONDS = int(
+    os.getenv("EMAIL_VERIFICATION_RESEND_SECONDS", "60")
+)
 
 # Supabase Auth (GoTrue) + DRF
 # Read the values from backend/.env (untracked). Local JWTs are HS256-signed
@@ -274,7 +320,9 @@ REST_FRAMEWORK = {
         "auth.authentication.SupabaseJWTAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
-    "DEFAULT_THROTTLE_RATES": {"auth": "10/min"},    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_RATES": {"auth": "10/min"},
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "api.exception_handler.drf_exception_handler",
 }
 
 if os.getenv("DJANGO_SSL", "0") == "1":
@@ -282,6 +330,17 @@ if os.getenv("DJANGO_SSL", "0") == "1":
     CSRF_COOKIE_SECURE = True
     SECURE_SSL_REDIRECT = True
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_HSTS_SECONDS", "31536000"))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+
+# Needed only when the API is served over HTTPS on a real domain: Django's
+# admin login and any cookie-authenticated POSTs check the Origin header.
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
@@ -306,40 +365,38 @@ SPECTACULAR_SETTINGS = {
     },
 }
 
-# Recommendation engine (the old rule-based block is gone; see
-# docs/DESIGN-RECOMMENDATIONS.md §5 for what each knob means).
-RECO = {
-    # Bayesian shrinkage for ratings — retained from the old engine.
+# Recommendations
+# Ranking is derived at request time from hotels/rooms/bookings/reviews; there
+# are no recommendation models and no migrations. Weights are deliberately
+# conservative and overridable per environment — they are defensible by
+# inspection rather than tuned against an impression dataset (none exists yet).
+RECOMMENDATIONS = {
+    # How a candidate's Bayesian rating is blended with review volume. Higher
+    # C shrinks small-sample ratings harder toward RATING_PRIOR.
     "RATING_PRIOR": 3.5,
     "RATING_PRIOR_WEIGHT": 8.0,
-    # Learned-layer ceiling; weight ramps linearly to it at AFFINITY_RAMP
-    # tracked interactions (0 below the cold-start gate of 3).
-    "AFFINITY_MAX_WEIGHT": 0.5,
-    "AFFINITY_RAMP": 30,
+    # Maximum share of the final score contributed by collaborative filtering.
+    # The actual weight is scaled down by how little history the user has, so a
+    # brand-new user gets pure content/popularity ranking.
+    "CF_WEIGHT": 0.4,
+    # Interactions needed before CF reaches its full CF_WEIGHT.
     "COLD_START_MIN_INTERACTIONS": 3,
+    # Half-life in days for recency decay on past interactions.
     "RECENCY_HALF_LIFE_DAYS": 180.0,
-    # Context blend weights (each component normalized 0..1).
+    # Geographic weighting: how strongly distance matters relative to the
+    # categorical property_type / region features.
     "PROPERTY_TYPE_WEIGHT": 1.5,
     "REGION_WEIGHT": 1.5,
     "GEO_WEIGHT": 1.0,
     "PRICE_WEIGHT": 1.0,
     "CAPACITY_WEIGHT": 0.5,
     "QUALITY_WEIGHT": 1.0,
+    # Anonymous popularity ranking: quality weighted by log(review volume).
     "POPULARITY_WEIGHT": 0.6,
-    # Event-derived interaction weights for training (and profiling).
-    "EVENT_DONE_WEIGHT": {"save": 0.6, "click": 0.3, "view": 0.1},
-    # v1 shares the results cache TTL with the old process-local cache.
-    "RESULTS_TTL_SECONDS": 300,
+    # Process-local cache. Short TTL since hotels, reviews and bookings change.
+    "CACHE_TTL_SECONDS": 300,
+    "CACHE_MAX_ENTRIES": 500,
     "DEFAULT_LIMIT": 8,
     "DEFAULT_SIMILAR_LIMIT": 6,
     "MAX_LIMIT": 50,
-    # ALS (v2) only trains once the catalog/matrices are big enough to matter.
-    "TRAINING_GATE_MIN_ITEMS": 50,
-    "TRAINING_GATE_MIN_INTERACTIONS": 10_000,
-    # Event intake (see docs §3.2/§10.5).
-    "MAX_BATCH": 50,
-    "THROTTLE_AUTHED_PER_MIN": 600,
-    "THROTTLE_ANON_PER_MIN": 60,
-    # Redis for the event buffer + result/feature/co-occurrence caches.
-    "REDIS_URL": os.getenv("REDIS_URL", ""),
 }

@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -15,7 +16,7 @@ from api.schema import paginated_response_schema
 from api.serializers import DetailErrorSerializer
 from api.visibility import visible_hotel_or_404
 
-from .models import Review
+from .models import Review, ReviewDeletionLog
 from .serializers import (
     PublicReviewSerializer,
     ReviewCreateSerializer,
@@ -170,8 +171,18 @@ class ReviewDetailView(APIView):
     def delete(self, request, review_id):
         if not request.user.is_authenticated:
             raise NotAuthenticated()
-        review = get_object_or_404(Review.objects.select_related("user"), pk=review_id)
+        review = get_object_or_404(
+            Review.objects.select_related("user", "hotel"), pk=review_id
+        )
         if not request.user.is_staff and review.user_id != request.user.id:
             raise PermissionDenied()
-        review.delete()
+        with transaction.atomic():
+            if request.user.is_staff:
+                ReviewDeletionLog.objects.create(
+                    review_id=review.id,
+                    hotel_name=review.hotel.name,
+                    rating=review.rating,
+                    deleted_by=request.user,
+                )
+            review.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

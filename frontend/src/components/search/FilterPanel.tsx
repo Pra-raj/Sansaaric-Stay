@@ -1,4 +1,4 @@
-import { Check } from "lucide-react";
+import { Badge } from "../ui/Badge";
 import Input from "../ui/Input";
 
 export interface Filters {
@@ -9,7 +9,9 @@ export interface Filters {
   minRating: number | null;
 }
 
-const propertyTypeOptions = ["Hotel", "Resort", "Homestay", "Villa"];
+const propertyTypeOptions = ["Hotel", "Resort", "Homestay"];
+export const MIN_PRICE = 250;
+export const MAX_PRICE = 100000;
 const ratingOptions = [4.5, 4.0, 3.5];
 
 export function FilterPanel({
@@ -31,21 +33,22 @@ export function FilterPanel({
 
   const minNum = Number(filters.minPrice);
   const maxNum = Number(filters.maxPrice);
-  const rangeInvalid =
-    (filters.minPrice !== "" && (isNaN(minNum) || minNum < 0)) ||
-    (filters.maxPrice !== "" && (isNaN(maxNum) || maxNum < 0)) ||
-    (filters.minPrice !== "" &&
-      filters.maxPrice !== "" &&
-      minNum > maxNum);
-  const rangeError = rangeInvalid
-    ? "Enter a valid range (min below max, no negatives)."
-    : "";
+  // Digits only, never above NPR 1,00,000 (typing a bigger number is cut back).
+  const cleanPrice = (v: string) => {
+    const digits = v.replace(/[^\d]/g, "").replace(/^0+(?=\d)/, "");
+    return digits !== "" && Number(digits) > MAX_PRICE ? String(MAX_PRICE) : digits;
+  };
+  let rangeError = "";
+  if (filters.minPrice !== "" && minNum < MIN_PRICE) {
+    rangeError = `Minimum price is NPR ${MIN_PRICE}.`;
+  } else if (filters.maxPrice !== "" && maxNum < MIN_PRICE) {
+    rangeError = `Maximum price must be at least NPR ${MIN_PRICE}.`;
+  } else if (filters.minPrice !== "" && filters.maxPrice !== "" && minNum > maxNum) {
+    rangeError = "Minimum must be lower than maximum.";
+  }
 
   return (
-    <aside
-      aria-label="Search filters"
-      className="neo-raised w-full shrink-0 space-y-6 rounded-card p-5 sm:w-64"
-    >
+    <aside className="w-full space-y-6 rounded-card border border-black/5 bg-surface p-5">
       <div>
         <h3 className="mb-3 text-sm font-semibold">Location</h3>
         <Input
@@ -66,12 +69,14 @@ export function FilterPanel({
             <Input
               id="filter-min"
               label="Min"
-              type="number"
-              min={0}
-              placeholder="1000"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder={String(MIN_PRICE)}
               value={filters.minPrice}
+              error={filters.minPrice !== "" && minNum < MIN_PRICE}
               onChange={(e) =>
-                onChange({ ...filters, minPrice: e.target.value })
+                onChange({ ...filters, minPrice: cleanPrice(e.target.value) })
               }
             />
           </div>
@@ -80,12 +85,14 @@ export function FilterPanel({
             <Input
               id="filter-max"
               label="Max"
-              type="number"
-              min={0}
-              placeholder="6000"
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="100000"
               value={filters.maxPrice}
+              error={filters.maxPrice !== "" && maxNum < MIN_PRICE}
               onChange={(e) =>
-                onChange({ ...filters, maxPrice: e.target.value })
+                onChange({ ...filters, maxPrice: cleanPrice(e.target.value) })
               }
             />
           </div>
@@ -98,62 +105,44 @@ export function FilterPanel({
       <div>
         <h3 className="mb-3 text-sm font-semibold">Property type</h3>
         <div className="space-y-2">
-          {propertyTypeOptions.map((type) => {
-            const checked = filters.propertyTypes.includes(type);
-            return (
-              <label
-                key={type}
-                className="flex cursor-pointer items-center gap-2.5 text-sm text-ink"
-              >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => toggleType(type)}
-                  className="peer sr-only"
-                />
-                <span
-                  aria-hidden="true"
-                  className={`flex h-5 w-5 items-center justify-center rounded-md transition-all peer-focus-visible:outline-2 peer-focus-visible:outline-brand-500 ${
-                    checked
-                      ? "bg-brand-600 text-white shadow-[inset_2px_2px_5px_rgb(0_0_0/0.3)]"
-                      : "neo-pressed text-transparent"
-                  }`}
-                >
-                  <Check className="h-3.5 w-3.5" strokeWidth={3} />
-                </span>
-                {type}
-              </label>
-            );
-          })}
+          {propertyTypeOptions.map((type) => (
+            <label
+              key={type}
+              className="flex items-center gap-2 text-sm text-ink-soft"
+            >
+              <input
+                type="checkbox"
+                checked={filters.propertyTypes.includes(type)}
+                onChange={() => toggleType(type)}
+                className="h-4 w-4 rounded border-black/20"
+              />
+              {type}
+            </label>
+          ))}
         </div>
       </div>
 
       <div>
         <h3 className="mb-3 text-sm font-semibold">Guest rating</h3>
         <div className="flex flex-wrap gap-2">
-          {ratingOptions.map((r) => {
-            const selected = filters.minRating === r;
-            return (
-              <button
-                key={r}
-                type="button"
-                onClick={() =>
-                  onChange({
-                    ...filters,
-                    minRating: selected ? null : r,
-                  })
-                }
-                aria-pressed={selected}
-                className={`tnum rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all ${
-                  selected
-                    ? "bg-brand-600 text-white shadow-[inset_2px_2px_6px_rgb(0_0_0/0.3)]"
-                    : "neo-pressed neo-pressable text-ink-soft"
-                }`}
+          {ratingOptions.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...filters,
+                  minRating: filters.minRating === r ? null : r,
+                })
+              }
+            >
+              <Badge
+                tone={filters.minRating === r ? "brand" : "neutral"}
               >
                 {r.toFixed(1)}+
-              </button>
-            );
-          })}
+              </Badge>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -173,7 +162,7 @@ export function FilterPanel({
               minRating: null,
             })
           }
-          className="text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
+          className="text-sm font-semibold text-brand-600 hover:underline"
         >
           Clear all filters
         </button>

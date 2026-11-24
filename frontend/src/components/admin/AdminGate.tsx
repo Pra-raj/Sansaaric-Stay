@@ -2,7 +2,6 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Lock, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useAuth } from "@/lib/auth-context";
@@ -66,13 +65,11 @@ export function AdminGate({ children }: { children: ReactNode }) {
   if (!isLoggedIn) {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
-        <span className="neo-sm mb-5 flex h-14 w-14 items-center justify-center rounded-full text-brand-700 dark:text-brand-300">
-          <Lock className="h-6 w-6" aria-hidden="true" />
-        </span>
-        <h1 className="text-balance text-2xl font-bold tracking-tight md:text-3xl">
-          Log in to open the admin area
-        </h1>
-        <p className="mt-2 max-w-sm text-sm leading-relaxed text-ink-soft">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">
+          🔒
+        </div>
+        <h1 className="text-2xl font-bold">Log in to open the admin area</h1>
+        <p className="mt-2 max-w-sm text-sm text-ink-soft">
           {idleNotice
             ? "You were signed out after 30 minutes of inactivity. Please sign in again."
             : "Sign in with an admin account to manage hotels, bookings, the inbox and documents."}
@@ -87,19 +84,14 @@ export function AdminGate({ children }: { children: ReactNode }) {
   if (!isAdmin || verified === "no") {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
-        <span className="neo-sm mb-5 flex h-14 w-14 items-center justify-center rounded-full text-ink-soft">
-          <ShieldAlert className="h-6 w-6" aria-hidden="true" />
-        </span>
-        <h1 className="text-balance text-2xl font-bold tracking-tight md:text-3xl">
-          Admins only
-        </h1>
-        <p className="mt-2 max-w-sm text-sm leading-relaxed text-ink-soft">
+        <h1 className="text-2xl font-bold">Admins only</h1>
+        <p className="mt-2 max-w-sm text-sm text-ink-soft">
           Your account doesn&apos;t have access to this area. If you think it
           should, ask an existing admin to update your role.
         </p>
         <Link
           href="/"
-          className="mt-6 text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
+          className="mt-6 text-sm font-semibold text-brand-600 hover:underline"
         >
           Back to the site
         </Link>

@@ -57,16 +57,14 @@ export function BookingsView() {
       </p>
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="neo-pressed flex gap-1 rounded-full p-1">
+        <div className="flex gap-1">
           {filters.map((f) => (
             <button
               key={f}
               onClick={() => setFilter(f)}
               aria-pressed={filter === f}
-              className={`rounded-full px-3.5 py-1.5 text-sm font-semibold transition-all ${
-                filter === f
-                  ? "bg-brand-600 text-white shadow-[inset_2px_2px_6px_rgb(0_0_0/0.3)]"
-                  : "text-ink-soft hover:text-ink"
+              className={`rounded-full px-3 py-1 text-sm font-medium ${
+                filter === f ? "bg-brand-50 text-brand-600" : "text-ink-soft hover:bg-bg"
               }`}
             >
               {f}
@@ -80,7 +78,7 @@ export function BookingsView() {
           maxLength={100}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="neo-pressed w-full max-w-xs rounded-full border-2 border-transparent px-4 py-2 text-sm text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60 sm:ml-auto"
+          className="w-full max-w-xs rounded-lg border border-border bg-surface px-3.5 py-2 text-sm outline-none focus:border-brand-500 sm:ml-auto"
         />
       </div>
 
@@ -101,9 +99,9 @@ export function BookingsView() {
           No bookings match.
         </p>
       ) : (
-        <div className="neo-raised overflow-x-auto rounded-card">
+        <div className="overflow-x-auto rounded-card border border-border/20 bg-surface shadow-sm">
           <table className="w-full min-w-[760px] text-left text-sm">
-            <thead className="border-b border-border/60 text-xs text-ink-soft">
+            <thead className="border-b border-border/20 text-xs text-ink-soft">
               <tr>
                 <th className="px-4 py-3 font-semibold">Booking</th>
                 <th className="px-4 py-3 font-semibold">Guest</th>
@@ -112,7 +110,7 @@ export function BookingsView() {
                 <th className="px-4 py-3 font-semibold">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border/60">
+            <tbody className="divide-y divide-border/10">
               {visible.map((b) => (
                 <Fragment key={b.id}>
                   <tr

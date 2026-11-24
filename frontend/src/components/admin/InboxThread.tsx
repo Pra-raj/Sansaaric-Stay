@@ -42,12 +42,12 @@ export function InboxThread({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-baseline gap-2 border-b border-border/60 px-3.5 py-3">
+      <div className="flex items-baseline gap-2 border-b border-border/20 px-3.5 py-3">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back to conversations"
-          className="-ml-1 rounded-full p-1 text-ink-soft hover:bg-brand-600/10 lg:hidden"
+          className="-ml-1 rounded-full p-1 text-ink-soft hover:bg-bg lg:hidden"
         >
           <ArrowLeft aria-hidden className="size-5" />
         </button>
@@ -69,7 +69,7 @@ export function InboxThread({
         <div ref={endRef} />
       </div>
 
-      <div className="border-t border-border/60 p-3">
+      <div className="border-t border-border/20 bg-surface p-3">
         {error && (
           <p role="alert" className="mb-1.5 text-xs text-red-600">
             {error}
@@ -88,12 +88,13 @@ export function InboxThread({
             }}
             placeholder="Type a message…"
             maxLength={LIMITS.replyBody}
-            className="neo-pressed min-w-0 flex-1 rounded-full border-2 border-transparent px-3.5 py-2 text-[13.5px] text-ink outline-none transition-shadow placeholder:text-ink-soft focus:border-brand-500/60"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-3 py-2 text-[13.5px] outline-none focus:border-brand-500 focus:bg-surface"
           />
           <Button
             type="button"
             onClick={() => void submit()}
             disabled={!draft.trim() || sending}
+            className="!rounded-lg !px-4 !py-2 disabled:opacity-50"
           >
             <Send aria-hidden className="size-4" />
             {sending ? "Sending…" : "Send"}
@@ -112,15 +113,17 @@ function Bubble({ entry }: { entry: InboxEntry }) {
   return (
     <div className={`flex flex-col ${fromGuest ? "items-end" : "items-start"}`}>
       <div
-        className={`max-w-[80%] whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2.5 text-sm ${
-          fromGuest ? "bg-brand-600 text-white" : "neo-sm text-ink"
+        className={`max-w-[80%] whitespace-pre-wrap break-words rounded-lg px-3.5 py-2.5 text-sm ${
+          fromGuest
+            ? "border border-border bg-ink/10 text-ink"
+            : "border border-border bg-surface text-ink"
         }`}
       >
         <span>{entry.body}</span>
 
         {entry.citations && entry.citations.length > 0 && (
           <details className="mt-2 text-[13px]">
-            <summary className="cursor-pointer font-semibold text-brand-700 select-none dark:text-brand-300">
+            <summary className="cursor-pointer font-semibold text-brand-600 select-none">
               Sources ({entry.citations.length})
             </summary>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -138,7 +141,7 @@ function Bubble({ entry }: { entry: InboxEntry }) {
           </details>
         )}
 
-        <span className={`mt-1.5 block text-[11px] ${fromGuest ? "text-white/70" : "text-ink-soft"}`}>
+        <span className="mt-1.5 block text-[11px] text-ink-soft">
           {formatTimestamp(entry.sentAt)}
         </span>
       </div>

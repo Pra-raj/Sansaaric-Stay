@@ -49,11 +49,11 @@ export function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-16 shrink-0 items-center gap-2 border-b border-border/60 px-5">
+      <div className="flex h-16 shrink-0 items-center gap-2 border-b border-border/20 px-5">
         <Link
           href="/admin"
           onClick={onNavigate}
-          className="font-display text-lg font-bold tracking-wide text-brand-700 dark:text-brand-300"
+          className="text-lg font-bold tracking-wide text-brand-700"
         >
           Sansaaric Stay
         </Link>
@@ -77,10 +77,10 @@ export function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
                       href={item.href}
                       onClick={onNavigate}
                       aria-current={active ? "page" : undefined}
-                      className={`flex items-center gap-3 rounded-full px-3 py-2 text-sm font-medium transition-colors ${
+                      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                         active
-                          ? "bg-brand-600/10 font-semibold text-brand-700 dark:text-brand-300"
-                          : "text-ink-soft hover:bg-brand-600/10 hover:text-ink"
+                          ? "bg-brand-50 text-brand-700"
+                          : "text-ink-soft hover:bg-bg hover:text-ink"
                       }`}
                     >
                       <Icon aria-hidden className="size-[18px] shrink-0" />
@@ -95,8 +95,8 @@ export function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
 
       {user && (
-        <div className="border-t border-border/60 p-3">
-          <div className="flex items-center gap-3 rounded-full px-2 py-2">
+        <div className="border-t border-border/20 p-3">
+          <div className="flex items-center gap-3 rounded-lg px-2 py-2">
             <Avatar user={user} size={36} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold">{user.name}</p>
@@ -106,7 +106,7 @@ export function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
               onClick={logOut}
               aria-label="Sign out"
               title="Sign out"
-              className="rounded-full p-2 text-ink-soft hover:bg-brand-600/10 hover:text-red-600"
+              className="rounded-lg p-2 text-ink-soft hover:bg-bg hover:text-red-600"
             >
               <LogOut aria-hidden className="size-4" />
             </button>

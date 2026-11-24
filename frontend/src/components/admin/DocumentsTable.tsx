@@ -52,9 +52,9 @@ export function DocumentsTable({
   }
 
   return (
-    <div className="neo-raised overflow-x-auto rounded-card">
+    <div className="overflow-x-auto rounded-card border border-border/20 bg-surface shadow-sm">
       <table className="w-full min-w-[760px] text-left text-sm">
-        <thead className="border-b border-border/60 text-xs text-ink-soft">
+        <thead className="border-b border-border/20 text-xs text-ink-soft">
           <tr>
             <th className="px-4 py-3 font-semibold">File</th>
             <th className="px-4 py-3 font-semibold">Type</th>
@@ -66,7 +66,7 @@ export function DocumentsTable({
             </th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-border/60">
+        <tbody className="divide-y divide-border/10">
           {documents.map((doc) => (
             <tr key={doc.id}>
               <td className="max-w-[260px] px-4 py-3">
@@ -92,7 +92,7 @@ export function DocumentsTable({
               <td className="px-4 py-3 text-right whitespace-nowrap">
                 <button
                   onClick={() => onView(doc.id)}
-                  className="mr-2 text-sm font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                  className="mr-2 text-sm font-semibold text-brand-600 hover:underline"
                 >
                   Details
                 </button>
@@ -120,7 +120,7 @@ export function DocumentsTable({
                     onClick={() => setConfirmId(doc.id)}
                     disabled={deletingId === doc.id}
                     aria-label={`Delete ${doc.name}`}
-                    className="rounded-full p-2 text-ink-soft hover:bg-brand-600/10 hover:text-red-600 disabled:opacity-50"
+                    className="rounded-full p-2 text-ink-soft hover:bg-bg hover:text-red-600 disabled:opacity-50"
                   >
                     <Trash2 aria-hidden className="size-4" />
                   </button>

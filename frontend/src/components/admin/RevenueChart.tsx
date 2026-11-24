@@ -35,7 +35,7 @@ export function RevenueChart({ months, height = 260 }: { months: RevenueMonth[];
         const x = pad.left + i * slot + (slot - barW) / 2;
         return (
           <g key={m.month}>
-            <rect x={x} y={pad.top + plotH - h} width={barW} height={h} rx={5} className="fill-brand-600 hover:fill-brand-700">
+            <rect x={x} y={pad.top + plotH - h} width={barW} height={h} rx={5} className="fill-brand-500 hover:fill-brand-600">
               <title>{`${formatMonth(m.month)}: ${formatCurrency(m.revenue)} from ${m.bookings} bookings`}</title>
             </rect>
             <text x={x + barW / 2} y={height - 10} textAnchor="middle" className="fill-ink-soft text-[11px]">

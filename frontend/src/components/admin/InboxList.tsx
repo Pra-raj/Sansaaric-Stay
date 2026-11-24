@@ -32,15 +32,15 @@ export function InboxList({ threads, selectedId, onSelect }: InboxListProps) {
               type="button"
               onClick={() => onSelect(thread.id)}
               aria-current={selected ? "true" : undefined}
-              className={`flex w-full gap-2.5 rounded-field border-2 border-transparent px-2.5 py-2.5 text-left transition-colors ${
+              className={`flex w-full gap-2.5 rounded-lg border px-2.5 py-2.5 text-left transition-colors ${
                 selected
-                  ? "bg-brand-600/10"
-                  : "hover:bg-brand-600/5"
+                  ? "border-border bg-brand-50/60"
+                  : "border-transparent hover:bg-bg"
               }`}
             >
               <span
                 aria-hidden
-                className="neo-sm size-[34px] shrink-0 rounded-full"
+                className="size-[34px] shrink-0 rounded-full border border-border/40 bg-ink/10"
               />
               <span className="min-w-0 flex-1 pr-12">
                 <span className="block truncate text-[13.5px] font-semibold">

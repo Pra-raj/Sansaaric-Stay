@@ -113,10 +113,9 @@ def hotel_features(queryset, prior: float, prior_weight: float) -> dict[int, Hot
         rating = bayesian_rating(avg, count, prior, prior_weight)
 
         if count == 0:
-            # Nothing in Review to trust. Hotel.avg_rating is a denormalized
-            # field that no signal in this codebase maintains, so it is only
-            # consulted as a last resort, and a zero there means "unknown"
-            # rather than "zero stars".
+            # Nothing in Review to trust. Hotel.avg_rating is maintained by
+            # reviews.signals, but is only consulted as a last resort here;
+            # a zero there means "unknown" rather than "zero stars".
             stored = float(hotel.avg_rating or 0)
             if stored > 0:
                 rating = stored

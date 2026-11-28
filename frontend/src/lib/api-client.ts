@@ -973,6 +973,58 @@ export async function getReels(limit = 20): Promise<Reel[]> {
   }
 }
 
+const ANON_KEY_STORAGE_KEY = "sansaaric-anon";
+
+function getOrCreateAnonKey(): string {
+  if (typeof localStorage === "undefined") return "";
+  let key = localStorage.getItem(ANON_KEY_STORAGE_KEY);
+  if (!key) {
+    key = crypto.randomUUID();
+    try {
+      localStorage.setItem(ANON_KEY_STORAGE_KEY, key);
+    } catch {
+      // localStorage may be blocked; key is still used for this session only.
+    }
+  }
+  return key;
+}
+
+/** Track a reel engagement event. Fire-and-forget; failures never break the UI. */
+export async function trackReelEvent(
+  itemId: string,
+  action: string,
+  context?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const token = getAccessToken();
+    const anonKey = getOrCreateAnonKey();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    } else {
+      headers["X-Anon-Key"] = anonKey;
+    }
+
+    await fetch(`${API_BASE_URL}/api/events`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        events: [{
+          id: crypto.randomUUID(),
+          item_type: "reel",
+          item_id: itemId,
+          action,
+          context: context ?? {},
+        }],
+      }),
+    }).catch(() => undefined);
+  } catch {
+    // Silently ignore tracking failures.
+  }
+}
+
 function mediaUnavailable(err: unknown): never {
   if (
     err instanceof ApiError &&

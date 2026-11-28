@@ -21,7 +21,7 @@ from . import engines
 from . import events as events_module
 from . import registry
 from . import serializers as reco_serializers
-from .serializers import RecommendationResponseSerializer, serialize_results
+from .serializers import RecommendationResponseSerializer, serialize_results, serialize_reel_results
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +203,111 @@ class SimilarHotelListView(APIView):
             len(payload["results"]),
         )
         return Response(payload)
+
+
+class ReelRecommendationListView(APIView):
+    @extend_schema(
+        methods=["GET"],
+        operation_id="reels_list",
+        tags=["Recommendations"],
+        auth=[],
+        summary="Personalized reel feed, or popularity-ranked for anonymous callers.",
+        parameters=[LIMIT_PARAMETER, EXCLUDE_PARAMETER, *WINDOW_PARAMETERS],
+        responses={
+            200: RecommendationResponseSerializer,
+            400: FIELD_ERRORS,
+        },
+    )
+    def get(self, request):
+        params = reco_serializers.RecommendationParams.from_query(request.query_params)
+        user_id = request.user.id if request.user.is_authenticated else None
+
+        key = params.cache_key(user_id, surface="reels")
+        cached = engines.cache_get(key)
+        if cached is not None:
+            return Response(cached)
+
+        user = request.user if request.user.is_authenticated else None
+        profile = engines.read_profile(user)
+        cfg = engines.config()
+
+        from api.visibility import visible_hotel_list
+        from . import features as features_module
+
+        queryset = visible_hotel_list(user)
+        features = features_module.reel_features(queryset)
+
+        if not features:
+            payload = {
+                "strategy": engines.strategy_for(profile),
+                "cold_start": engines.is_cold_start(profile),
+                "results": [],
+            }
+            engines.cache_set(key, payload)
+            return Response(payload)
+
+        scored = engines.rank_reels(
+            features, profile, cfg=cfg, exclude=set(params.exclude), user_id=user_id
+        )
+
+        # Newest-first injection for cold-start users (exploration / serendipity).
+        if engines.is_cold_start(profile):
+            scored = _inject_newest_first(scored, features, injection_rate=0.15)
+
+        scored = scored[: params.limit]
+
+        # Hydrate hotel objects for serialization.
+        wanted = [item.reel_id for item in scored]
+        hotels = queryset.select_related("location", "video").filter(id__in=wanted)
+        hotels_by_id = {hotel.id: hotel for hotel in hotels}
+
+        payload = serialize_reel_results(
+            scored, hotels_by_id,
+            engines.strategy_for(profile),
+            engines.is_cold_start(profile),
+        )
+        engines.cache_set(key, payload)
+        logger.info(
+            "reels user=%s strategy=%s cold_start=%s returned=%d",
+            user_id or "anon",
+            payload["strategy"],
+            payload["cold_start"],
+            len(payload["results"]),
+        )
+        return Response(payload)
+
+
+def _inject_newest_first(scored, features, injection_rate=0.15):
+    """Interleave newest-first reels into scored results for cold-start users.
+
+    Replaces the lowest-scored results with reels ordered by ``created_at`` desc,
+    ensuring new content gets exposure even when the user has no history.
+    """
+    if injection_rate <= 0 or not scored:
+        return scored
+
+    newest_first = sorted(
+        features.items(),
+        key=lambda item: item[1].created_at or "",
+        reverse=True,
+    )
+    scored_ids = {item.reel_id for item in scored}
+    inject_candidates = [rid for rid, _ in newest_first if rid not in scored_ids]
+
+    num_to_inject = max(1, int(len(scored) * injection_rate))
+    inject_ids = inject_candidates[:num_to_inject]
+
+    result = list(scored)
+    for i, rid in enumerate(inject_ids):
+        pos = len(result) - 1 - i
+        if pos >= 0:
+            result[pos] = engines.ScoredReel(
+                reel_id=rid,
+                score=result[pos].score,
+                context=0.0,
+                affinity=0.0,
+            )
+    return result
 
 
 class EventCreateView(APIView):

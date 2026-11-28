@@ -13,6 +13,7 @@ from datetime import date
 from rest_framework import serializers
 
 from hotels.serializers import HotelSummarySerializer
+from hotels.media_serializers import ReelSerializer
 
 from .engines import config, results_cache_key
 
@@ -156,4 +157,18 @@ def serialize_results(scored, hotels_by_id, strategy, cold_start) -> dict:
         hotel = hotels_by_id.get(item.hotel_id)
         if hotel is not None:
             results.append(HotelSummarySerializer(hotel).data)
+    return {"strategy": strategy, "cold_start": cold_start, "results": results}
+
+
+def serialize_reel_results(scored, hotels_by_id, strategy, cold_start) -> dict:
+    """Render ``{strategy, cold_start, results}`` for reels preserving scored order.
+
+    Iterating ``scored`` (not the hydrated hotels) is what keeps ranking intact;
+    ``hotels_by_id`` is only a lookup table.
+    """
+    results = []
+    for item in scored:
+        hotel = hotels_by_id.get(item.reel_id)
+        if hotel is not None:
+            results.append(ReelSerializer(hotel).data)
     return {"strategy": strategy, "cold_start": cold_start, "results": results}

@@ -264,6 +264,29 @@ def build_ctr(item_type: str = "hotel"):
     return len(mapping)
 
 
+def build_reel_engagement_map(item_type: str = "reel", days: int = CTR_WINDOW_DAYS) -> dict[str, dict]:
+    """Build engagement counts per reel from TrackingEvent.
+
+    Returns ``{str(hotel_id): {"view": n, "like": n, "save": n, "click_hotel": n}}``
+    over the last ``days`` days. Used by the nightly feature-cache build.
+    """
+    since = timezone.now() - timedelta(days=days)
+    rows = (
+        TrackingEvent.objects.filter(
+            item_type=item_type,
+            action__in=("view", "like", "save", "click_hotel"),
+            created_at__gte=since,
+        )
+        .values("item_id", "action")
+        .annotate(n=Count("id"))
+        .values_list("item_id", "action", "n")
+    )
+    result: dict[str, dict] = {}
+    for item_id, action, n in rows:
+        result.setdefault(str(item_id), {})[action] = n
+    return result
+
+
 def build_features_cache():
     """Refresh the HotelFeatures Redis hash from the published catalog."""
     from api.visibility import visible_hotel_list
@@ -277,6 +300,24 @@ def build_features_cache():
     return len(features)
 
 
+def build_reel_features_cache():
+    """Refresh the ReelFeatures Redis hash from the published catalog.
+
+    Engagement counts come from the last 30 days of reel tracking events.
+    """
+    from api.visibility import visible_hotel_list
+
+    cfg = engines.config()
+    engagement = build_reel_engagement_map("reel", cfg.get("CTR_WINDOW_DAYS", 30))
+    features = features_module.reel_features(
+        visible_hotel_list(None), engagement,
+        cfg["RATING_PRIOR"], cfg["RATING_PRIOR_WEIGHT"],
+    )
+    features_module.save_reel_features(events_module.get_redis(), features)
+    logger.info("feature cache refreshed: %d reels", len(features))
+    return len(features)
+
+
 def training_gate(item_type: str = "hotel") -> tuple[bool, str]:
     """Evaluate the v2 (ALS) viability gate; nothing else changes behaviour.
 
@@ -287,7 +328,11 @@ def training_gate(item_type: str = "hotel") -> tuple[bool, str]:
     cfg = engines.config()
     from api.visibility import visible_hotel_list
 
-    items = visible_hotel_list(None).count() if item_type == "hotel" else 0
+    items = (
+        visible_hotel_list(None).count()
+        if item_type == "hotel"
+        else visible_hotel_list(None).filter(video__isnull=False).count()
+    )
     interactions = sum(len(items_map) for items_map in interactions_map(item_type).values())
     ok = (
         items >= cfg.get("TRAINING_GATE_MIN_ITEMS", 50)
@@ -305,7 +350,7 @@ def rotate_metrics(day=None):
 
     Impressions and clicks are bucketed by their own day and the surface in
     context. Bookings are attributed **first-touch**: to the earliest
-    impression the user had on the same hotel within the 7 days before the
+    impression the user had on the same item within the 7 days before the
     booking was created; the snapshot row carries that impression's day and
     surface. Bookings created on ``day`` are processed exactly once, so the
     numbers are stable across re-runs.
@@ -317,70 +362,92 @@ def rotate_metrics(day=None):
     start = timezone.make_aware(timezone.datetime(day.year, day.month, day.day))
     end = start + timedelta(days=1)
 
-    impressions = _surface_counts(day, "impression", start, end)
-    clicks = _surface_counts(day, "click", start, end)
+    total_attributed = 0
+    total_rows = 0
 
-    booked: dict[tuple, int] = {}
-    for booking in (
-        Booking.objects.filter(created_at__gte=start, created_at__lt=end)
-        .values_list("user_id", "room__hotel_id", "created_at")
-    ):
-        user_id, hotel_id, created_at = booking
-        attribution = _first_touch(user_id, str(hotel_id), created_at)
-        if attribution is None:
-            continue
-        impression_day, surface = attribution
-        key = (impression_day.isoformat(), surface, "hotel")
-        booked[key] = booked.get(key, 0) + 1
+    for item_type in ("hotel", "reel"):
+        if item_type == "hotel":
+            impression_action = "impression"
+            click_action = "click"
+            surface_key = "source_surface"
+        else:
+            impression_action = "impression"
+            click_action = "click_hotel"
+            surface_key = "surface"
 
-    for surface in SURFACES:
-        impressions_n = impressions.get(surface, 0)
-        clicks_n = clicks.get(surface, 0)
-        row, _created = MetricSnapshot.objects.update_or_create(
-            date=day,
-            surface=surface,
-            item_type="hotel",
-            defaults={
-                "impressions": impressions_n,
-                "clicks": clicks_n,
-            },
-        )
-        row.bookings = booked.get((day.isoformat(), surface, "hotel"), 0)
-        row.ctr = clicks_n / (1 + impressions_n)
-        row.conversion = row.bookings / (1 + impressions_n)
-        row.save(update_fields=["bookings", "ctr", "conversion"])
+        impressions = _surface_counts(day, impression_action, start, end, item_type)
+        clicks = _surface_counts(day, click_action, start, end, item_type)
+
+        booked: dict[tuple, int] = {}
+        for booking in (
+            Booking.objects.filter(created_at__gte=start, created_at__lt=end)
+            .values_list("user_id", "room__hotel_id", "created_at")
+        ):
+            user_id, hotel_id, created_at = booking
+            attribution = _first_touch(user_id, str(hotel_id), created_at, item_type)
+            if attribution is None:
+                continue
+            impression_day, surface = attribution
+            key = (impression_day.isoformat(), surface, item_type)
+            booked[key] = booked.get(key, 0) + 1
+
+        for surface in SURFACES:
+            impressions_n = impressions.get(surface, 0)
+            clicks_n = clicks.get(surface, 0)
+            row, _created = MetricSnapshot.objects.update_or_create(
+                date=day,
+                surface=surface,
+                item_type=item_type,
+                defaults={
+                    "impressions": impressions_n,
+                    "clicks": clicks_n,
+                },
+            )
+            row.bookings = booked.get((day.isoformat(), surface, item_type), 0)
+            row.ctr = clicks_n / (1 + impressions_n)
+            row.conversion = row.bookings / (1 + impressions_n)
+            row.save(update_fields=["bookings", "ctr", "conversion"])
+            total_rows += 1
+            total_attributed += row.bookings
+
     return {
-        "rows": len(SURFACES),
-        "attributed": sum(booked.values()),
+        "rows": total_rows,
+        "attributed": total_attributed,
     }
 
 
-def _surface_counts(day, action, start, end) -> dict[str, int]:
+def _surface_counts(day, action, start, end, item_type: str = "hotel") -> dict[str, int]:
+    """Count events per surface for a given item_type and action.
+
+    Hotel events carry ``source_surface`` in context; reel events carry
+    ``surface``. Both are bucketed into the same SURFACES set.
+    """
     rows = TrackingEvent.objects.filter(
-        item_type="hotel", action=action, created_at__gte=start, created_at__lt=end
+        item_type=item_type, action=action, created_at__gte=start, created_at__lt=end
     )
     counts: dict[str, int] = {}
     for event in rows.iterator():
         context = event.context or {}
-        # Hotel events carry `source_surface` (doc §6); reels (phase 2) use
-        # `surface` and are bucketed by their own feed job.
-        surface = context.get("source_surface") if isinstance(context, dict) else None
+        if item_type == "reel":
+            surface = context.get("surface") if isinstance(context, dict) else None
+        else:
+            surface = context.get("source_surface") if isinstance(context, dict) else None
         if surface not in SURFACES:
             surface = "other"
         counts[surface] = counts.get(surface, 0) + 1
     return counts
 
 
-def _first_touch(user_id, item_id, before):
+def _first_touch(user_id, item_id, before, item_type: str = "hotel"):
     """Earliest impression in the attribution window ``((date, surface)|None)``.
 
     First-touch, per the client decision: credit belongs to the first surface
-    that showed the hotel, not to the last click before purchase.
+    that showed the item, not to the last click before purchase.
     """
     impression = (
         TrackingEvent.objects.filter(
             user_id=user_id,
-            item_type="hotel",
+            item_type=item_type,
             item_id=item_id,
             action="impression",
             created_at__gte=before - timedelta(days=ATTRIBUTION_WINDOW_DAYS),
@@ -392,7 +459,10 @@ def _first_touch(user_id, item_id, before):
     if impression is None:
         return None
     context = impression.context or {}
-    surface = context.get("source_surface") if isinstance(context, dict) else None
+    if item_type == "reel":
+        surface = context.get("surface") if isinstance(context, dict) else None
+    else:
+        surface = context.get("source_surface") if isinstance(context, dict) else None
     if surface not in SURFACES:
         surface = "other"
     return (impression.created_at.date(), surface)
@@ -408,10 +478,13 @@ def run_training(drain=True, features=True, cooc=True, ctr=True, metrics=True) -
         report.append(f"drained={drain_buffer()}")
     if features:
         report.append(f"features={build_features_cache()}")
+        report.append(f"reel_features={build_reel_features_cache()}")
     if cooc:
         report.append(f"cooc={build_cooccurrence('hotel')}")
+        report.append(f"reel_cooc={build_cooccurrence('reel')}")
     if ctr:
         report.append(f"ctr={build_ctr('hotel')}")
+        report.append(f"reel_ctr={build_ctr('reel')}")
     if metrics:
         report.append(f"metrics={rotate_metrics()}")
     gate_ok, gate_report = training_gate("hotel")
@@ -419,4 +492,9 @@ def run_training(drain=True, features=True, cooc=True, ctr=True, metrics=True) -
         logger.info("training gate PASSED (%s): v2 (ALS) can be implemented", gate_report)
     else:
         logger.info("training gate not yet passed (%s)", gate_report)
+    gate_ok, gate_report = training_gate("reel")
+    if gate_ok:
+        logger.info("reel training gate PASSED (%s): v2 (ALS) can be implemented", gate_report)
+    else:
+        logger.info("reel training gate not yet passed (%s)", gate_report)
     return " | ".join(report)

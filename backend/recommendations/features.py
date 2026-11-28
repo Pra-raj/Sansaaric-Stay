@@ -53,6 +53,34 @@ class HotelFeatures:
         return haversine_km(self.latitude, self.longitude, float(latitude), float(longitude))
 
 
+@dataclass(frozen=True)
+class ReelFeatures:
+    """Immutable ranking features for a single reel (hotel video).
+
+    ``reel_id`` equals ``hotel_id`` because each hotel has at most one video.
+    Engagement counts are populated by the nightly training job; they default to
+    zero on a cold-miss request path so a brand-new reel is still rankable.
+    """
+
+    reel_id: int
+    hotel_id: int
+    hotel_name: str
+    location: str
+    property_type: str
+    region: str
+    latitude: float | None
+    longitude: float | None
+    price: float | None
+    caption: str | None
+    created_at: str | None  # ISO string; the dataclass crosses a Redis boundary
+    view_count: int
+    like_count: int
+    save_count: int
+    click_hotel_count: int
+    engagement_level: float  # 0..1 normalized engagement signal
+    bayesian_rating: float  # hotel's Bayesian rating, normalized 0..1 in scoring
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Distance in kilometres between two WGS84 points."""
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -130,9 +158,85 @@ def hotel_features(queryset, prior: float, prior_weight: float) -> dict[int, Hot
     return features
 
 
+def annotate_reels(queryset):
+    """Add aggregate annotations :func:`reel_features` reads.
+
+    Filters to published hotels that have a video, and annotates the minimum
+    room base price plus review aggregates for the quality signal. Callers
+    filter visibility/exclusions before calling.
+    """
+    return queryset.filter(video__isnull=False).annotate(
+        min_price=Min("rooms__base_price"),
+        room_count=Count("rooms", distinct=True),
+        review_count=Count("reviews", distinct=True),
+        avg_review_rating=Avg("reviews__rating"),
+    ).select_related("location", "video")
+
+
+def reel_features(
+    queryset,
+    engagement_map: dict[str, dict] | None = None,
+    prior: float = 3.5,
+    prior_weight: float = 8.0,
+) -> dict[int, ReelFeatures]:
+    """Fold an annotated hotel queryset into ``{reel_id: ReelFeatures}``.
+
+    ``engagement_map`` maps ``str(hotel_id)`` to a dict of action counts
+    (``view``, ``like``, ``save``, ``click_hotel``). When absent or missing an
+    id, all engagement counts default to zero — a brand-new reel is still
+    rankable via context score and recency boost.
+
+    ``prior`` and ``prior_weight`` are used for the Bayesian rating shrinkage,
+    matching the hotel engine's defaults.
+    """
+    engagement_map = engagement_map or {}
+    features: dict[int, ReelFeatures] = {}
+    for hotel in annotate_reels(queryset):
+        video = getattr(hotel, "video", None)
+        if video is None:
+            continue
+
+        engagement = engagement_map.get(str(hotel.id), {})
+        view_count = int(engagement.get("view", 0) or 0)
+        like_count = int(engagement.get("like", 0) or 0)
+        save_count = int(engagement.get("save", 0) or 0)
+        click_hotel_count = int(engagement.get("click_hotel", 0) or 0)
+        total = view_count + like_count + save_count + click_hotel_count
+        # Simple normalization: saturate at 100 total engagements.
+        engagement_level = min(1.0, total / 100.0) if total > 0 else 0.0
+
+        # Bayesian rating for the quality signal (same shrinkage as hotels).
+        count = hotel.review_count or 0
+        avg = as_float(hotel.avg_review_rating)
+        rating = bayesian_rating(avg, count, prior, prior_weight)
+
+        location = hotel.location
+        features[hotel.id] = ReelFeatures(
+            reel_id=hotel.id,
+            hotel_id=hotel.id,
+            hotel_name=hotel.name,
+            location=", ".join(part for part in (location.name, location.region) if part),
+            property_type=hotel.property_type,
+            region=location.region or "",
+            latitude=as_float(location.latitude),
+            longitude=as_float(location.longitude),
+            price=as_float(hotel.min_price),
+            caption=video.caption or None,
+            created_at=video.created_at.isoformat() if video.created_at else None,
+            view_count=view_count,
+            like_count=like_count,
+            save_count=save_count,
+            click_hotel_count=click_hotel_count,
+            engagement_level=engagement_level,
+            bayesian_rating=rating,
+        )
+    return features
+
+
 # --- Redis-backed feature cache ---------------------------------------------
 
 FEATURE_KEY = "reco:feat:hotel"
+REEL_FEATURE_KEY = "reco:feat:reel"
 
 
 def save_features(client, features: dict[int, HotelFeatures]) -> None:
@@ -152,9 +256,30 @@ def save_features(client, features: dict[int, HotelFeatures]) -> None:
 
 
 def load_features(client, ids) -> dict[int, HotelFeatures]:
-    """Read the requested feature records back out; missing ids stay absent."""
+    """Read the requested hotel feature records back out; missing ids stay absent."""
     if client is None or not ids:
         return {}
     fields = [str(item) for item in ids]
     rows = client.hmget(FEATURE_KEY, fields)
     return {int(field): HotelFeatures(**json.loads(raw)) for field, raw in zip(fields, rows) if raw}
+
+
+def save_reel_features(client, features: dict[int, ReelFeatures]) -> None:
+    """Push the reel feature map into one Redis hash (field = reel id)."""
+    if client is None or not features:
+        return
+    mapping = {
+        str(feature.reel_id): json.dumps(asdict(feature), separators=(",", ":"))
+        for feature in features.values()
+    }
+    client.delete(REEL_FEATURE_KEY)
+    client.hset(REEL_FEATURE_KEY, mapping=mapping)
+
+
+def load_reel_features(client, ids) -> dict[int, ReelFeatures]:
+    """Read the requested reel feature records back out; missing ids stay absent."""
+    if client is None or not ids:
+        return {}
+    fields = [str(item) for item in ids]
+    rows = client.hmget(REEL_FEATURE_KEY, fields)
+    return {int(field): ReelFeatures(**json.loads(raw)) for field, raw in zip(fields, rows) if raw}

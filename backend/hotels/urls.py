@@ -10,7 +10,6 @@ urlpatterns = [
         media_views.HotelMediaView.as_view(),
         name="hotel_media",
     ),
-    path("api/reels", media_views.ReelListView.as_view(), name="reel_list"),
     path("api/locations", views.LocationListView.as_view(), name="location_list"),
     path(
         "api/locations/<uuid:location_id>",

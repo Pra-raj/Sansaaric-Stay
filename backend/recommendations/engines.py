@@ -28,7 +28,7 @@ from django.utils import timezone
 
 from . import events as events_module
 from . import features as features_module
-from .features import GEO_FLOOR_KM, HotelFeatures
+from .features import GEO_FLOOR_KM, HotelFeatures, ReelFeatures, haversine_km
 
 logger = logging.getLogger(__name__)
 
@@ -432,14 +432,14 @@ def _load_hash_json(client, key) -> dict[str, dict[str, float]]:
     return out
 
 
-def affinity_scores(profile, candidate_ids) -> dict[int, float]:
-    """Co-occurrence affinity in 0..1 for the candidate hotels.
+def affinity_scores(profile, candidate_ids, item_type: str = "hotel") -> dict[int, float]:
+    """Co-occurrence affinity in 0..1 for the candidate items.
 
     The nightly matrix is row-normalized (peer scores 0..1 by shared, signed
     user weight). A candidate's affinity is a weighted vote of the user's own
-    hotel history — sum(w_uj * M[j][i]) — then min-maxed across the pool the
-    way the old collaborative layer behaved, including the "everyone's peers
-    were negative" collapse to an empty map.
+    history — sum(w_uj * M[j][i]) — then min-maxed across the pool the way the
+    old collaborative layer behaved, including the "everyone's peers were
+    negative" collapse to an empty map.
     """
     history = {
         int(key): value
@@ -449,7 +449,7 @@ def affinity_scores(profile, candidate_ids) -> dict[int, float]:
     if not history:
         return {}
     client = events_module.get_redis()
-    cooc = _load_hash_json(client, f"{COOC_KEY_PREFIX}:hotel")
+    cooc = _load_hash_json(client, f"{COOC_KEY_PREFIX}:{item_type}")
     if not cooc:
         return {}
 
@@ -479,8 +479,8 @@ def affinity_scores(profile, candidate_ids) -> dict[int, float]:
     worst = min(raw.values())
     spread = best - worst
     if spread <= 0:
-        return {hotel_id: 1.0 for hotel_id in raw}
-    return {hotel_id: (value - worst) / spread for hotel_id, value in raw.items()}
+        return {candidate_id: 1.0 for candidate_id in raw}
+    return {candidate_id: (value - worst) / spread for candidate_id, value in raw.items()}
 
 
 def load_overrides(item_type: str = "hotel") -> dict[int, float]:
@@ -720,6 +720,144 @@ def similar(
             )
         )
     scored.sort(key=lambda item: (-item.score, -item.hotel_id))
+    return scored
+
+
+# --- reel ranking ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ScoredReel:
+    """A reel with its component scores, for tests and debug output."""
+
+    reel_id: int
+    score: float
+    context: float
+    affinity: float
+
+
+def _reel_geo_similarity(reel: ReelFeatures, profile) -> float | None:
+    if profile.latitude is None or profile.longitude is None:
+        return None
+    if reel.latitude is None or reel.longitude is None:
+        return None
+    distance = haversine_km(
+        reel.latitude, reel.longitude, float(profile.latitude), float(profile.longitude)
+    )
+    return max(0.0, 1.0 - min(distance, GEO_FLOOR_KM) / GEO_FLOOR_KM)
+
+
+def _price_similarity_reel(reel: ReelFeatures, profile) -> float | None:
+    if reel.price is None or not profile.mean_price or profile.mean_price <= 0:
+        return None
+    ratio = reel.price / profile.mean_price
+    return 1.0 - min(abs(math.log(max(ratio, 1e-6))), 1.0)
+
+
+def reel_context_score(reel: ReelFeatures, profile, cfg: dict) -> float:
+    """Weighted similarity between one reel's hotel and the user's profile.
+
+    Missing components drop out of both numerator and denominator, so a reel
+    is never punished for lacking data the profile never provided.
+    """
+    components: list[tuple[float, float]] = []
+
+    def add(weight_key, value):
+        if value is None:
+            return
+        weight = cfg.get(weight_key, 0.0)
+        if weight > 0:
+            components.append((weight, max(0.0, min(1.0, value))))
+
+    add("PROPERTY_TYPE_WEIGHT", _affinity(reel.property_type, profile.property_types))
+    add("REGION_WEIGHT", _affinity(reel.region, profile.regions))
+    add("GEO_WEIGHT", _reel_geo_similarity(reel, profile))
+    add("PRICE_WEIGHT", _price_similarity_reel(reel, profile))
+    add("QUALITY_WEIGHT", max(0.0, min(1.0, (reel.bayesian_rating - 1.0) / 4.0)))
+
+    total_weight = sum(weight for weight, _ in components)
+    if total_weight <= 0:
+        return 0.0
+    return sum(weight * value for weight, value in components) / total_weight
+
+
+def reel_popularity_score(reel: ReelFeatures, cfg: dict) -> float:
+    """Engagement-weighted popularity score for reels (cold-start / guest path)."""
+    popularity_weight = cfg.get("POPULARITY_WEIGHT", 0.6)
+    quality = max(0.0, min(1.0, (reel.bayesian_rating - 1.0) / 4.0))
+    return (1.0 - popularity_weight) * quality + popularity_weight * reel.engagement_level
+
+
+def _reel_recency_boost(reel: ReelFeatures) -> float:
+    """Small boost for newer videos, halved yearly."""
+    if not reel.created_at:
+        return 0.0
+    try:
+        created = _parse_iso(reel.created_at)
+    except ValueError:
+        return 0.0
+    age_days = max(0.0, (timezone.now() - created).total_seconds() / 86400.0)
+    return math.pow(0.5, age_days / 365.0)
+
+
+def rank_reels(
+    features: dict[int, ReelFeatures],
+    profile,
+    cfg: dict | None = None,
+    exclude: set[int] | None = None,
+    user_id: int | None = None,
+) -> list[ScoredReel]:
+    """Score and order reels for a user; cold-start ranks on popularity.
+
+    Mirrors :func:`rank` for hotels but is reel-scoped: context uses the reel's
+    hotel features, affinity comes from the reel co-occurrence matrix, and the
+    popularity path uses engagement counts instead of review volume.
+    """
+    cfg = cfg or config()
+    exclude = exclude or set()
+
+    candidates = {
+        reel_id: reel for reel_id, reel in features.items() if reel_id not in exclude
+    }
+    if not candidates:
+        return []
+
+    overrides = load_overrides("reel")
+
+    if is_cold_start(profile):
+        scored = []
+        for reel_id, reel in candidates.items():
+            pop = reel_popularity_score(reel, cfg)
+            score = (
+                pop
+                + _reel_recency_boost(reel) * RECENCY_WEIGHT
+                + max(-1.0, min(1.0, overrides.get(reel_id, 0.0)))
+            )
+            scored.append(
+                ScoredReel(
+                    reel_id=reel_id, score=score, context=pop, affinity=0.0
+                )
+            )
+    else:
+        weight = _affinity_weight(profile, cfg)
+        affinity = affinity_scores(profile, set(candidates), item_type="reel") if weight > 0 else {}
+        scored = []
+        for reel_id, reel in candidates.items():
+            context = reel_context_score(reel, profile, cfg)
+            aff = affinity.get(reel_id, 0.0)
+            score = (
+                (1.0 - weight) * context
+                + weight * aff
+                + max(-1.0, min(1.0, overrides.get(reel_id, 0.0)))
+                + _reel_recency_boost(reel) * RECENCY_WEIGHT
+            )
+            scored.append(
+                ScoredReel(
+                    reel_id=reel_id, score=score, context=context, affinity=aff
+                )
+            )
+
+    scored.sort(key=lambda item: (-item.score, -item.reel_id))
     return scored
 
 

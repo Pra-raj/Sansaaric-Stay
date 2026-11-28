@@ -2,22 +2,56 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { MapPin, Volume2, VolumeX } from "lucide-react";
+import { MapPin, Volume2, VolumeX, Bookmark } from "lucide-react";
 import type { Reel } from "@/types";
+import { getReels, trackReelEvent } from "@/lib/api-client";
 
 /**
  * Vertical, snap-scrolling reel feed. Only the reel that is at least 60%
  * visible plays; everything else is paused. Muted autoplay works on mobile
  * browsers; tapping the video (or the speaker button) changes the sound.
+ *
+ * Fetches ranked reels from ``GET /api/reels`` when no ``reels`` prop is
+ * provided, and tracks impression/view/like/save/click_hotel events via
+ * ``POST /api/events`` with ``item_type: "reel"``.
  */
-export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: boolean }) {
+export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]; failed?: boolean }) {
+  const [reels, setReels] = useState<Reel[]>(reelsProp ?? []);
+  const [loading, setLoading] = useState(!reelsProp || reelsProp.length === 0);
   const feedRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef(new Map<string, HTMLVideoElement>());
   const [activeId, setActiveId] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
+  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+
+  // Fetch ranked reels when no prop is provided.
+  useEffect(() => {
+    if (reelsProp) {
+      setReels(reelsProp);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    getReels(20).then(
+      (fetched) => {
+        setReels(fetched);
+        setLoading(false);
+      },
+      () => {
+        setLoading(false);
+      },
+    );
+  }, [reelsProp]);
 
   // Before the observer reports anything, the first reel is the active one.
   const currentId = activeId ?? reels[0]?.id ?? null;
+
+  // Track impression when a reel becomes the active (visible) one.
+  useEffect(() => {
+    if (currentId) {
+      trackReelEvent(currentId, "impression", { surface: "feed" });
+    }
+  }, [currentId]);
 
   useEffect(() => {
     const root = feedRef.current;
@@ -68,6 +102,14 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     );
   }
 
+  if (loading) {
+    return (
+      <p className="rounded-card border border-dashed border-border py-14 text-center text-sm text-ink-soft">
+        Loading videos…
+      </p>
+    );
+  }
+
   if (reels.length === 0) {
     return (
       <p className="rounded-card border border-dashed border-border py-14 text-center text-sm text-ink-soft">
@@ -83,6 +125,7 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     >
       {reels.map((reel) => {
         const isActive = currentId === reel.id;
+        const isSaved = savedIds.has(reel.id);
         return (
           <section
             key={reel.id}
@@ -92,6 +135,9 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
               // Tapping the video toggles sound; buttons and links keep their job.
               if ((event.target as HTMLElement).closest("a,button")) return;
               setMuted((current) => !current);
+              if (currentId) {
+                trackReelEvent(currentId, "like", { surface: "feed" });
+              }
             }}
             className="relative flex h-full w-full snap-start items-end justify-center overflow-hidden rounded-card bg-black lg:h-[75vh]"
           >
@@ -106,6 +152,11 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
               loop
               playsInline
               preload={isActive ? "auto" : "metadata"}
+              onPlay={() => {
+                if (currentId) {
+                  trackReelEvent(currentId, "view", { surface: "feed" });
+                }
+              }}
               className="absolute inset-0 h-full w-full object-cover"
             />
 
@@ -114,18 +165,44 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
               className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent"
             />
 
-            <button
-              type="button"
-              onClick={() => setMuted((current) => !current)}
-              aria-label={muted ? "Unmute video" : "Mute video"}
-              className="absolute right-3 top-3 z-10 flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70"
-            >
-              {muted ? (
-                <VolumeX aria-hidden className="size-5" />
-              ) : (
-                <Volume2 aria-hidden className="size-5" />
-              )}
-            </button>
+            <div className="absolute right-3 top-3 flex flex-col gap-2 z-10">
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMuted((current) => !current);
+                }}
+                aria-label={muted ? "Unmute video" : "Mute video"}
+                className="flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70"
+              >
+                {muted ? (
+                  <VolumeX aria-hidden className="size-5" />
+                ) : (
+                  <Volume2 aria-hidden className="size-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setSavedIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(reel.id)) {
+                      next.delete(reel.id);
+                    } else {
+                      next.add(reel.id);
+                      trackReelEvent(reel.id, "save", { surface: "feed" });
+                    }
+                    return next;
+                  });
+                }}
+                aria-label={isSaved ? "Unsave reel" : "Save reel"}
+                className={`flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70 ${isSaved ? "text-yellow-400" : ""}`}
+              >
+                <Bookmark aria-hidden className="size-5" fill={isSaved ? "currentColor" : "none"} stroke={isSaved ? "0" : "2.5"} />
+              </button>
+            </div>
 
             <div className="relative z-10 w-full space-y-2 p-5 text-white">
               {reel.hotelName && (
@@ -148,6 +225,9 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
               {reel.hotelId && (
                 <Link
                   href={`/hotels/${reel.hotelId}`}
+                  onClick={() => {
+                    trackReelEvent(reel.id, "click_hotel", { surface: "feed" });
+                  }}
                   className="mt-2 inline-flex items-center justify-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-white/90"
                 >
                   View stay

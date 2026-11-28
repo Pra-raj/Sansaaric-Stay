@@ -30,6 +30,8 @@ ACTION_MAP = {
         "like",
         "save",
         "click_hotel",
+        "dislike",     # negative feedback — registry ready at launch
+        "skip",        # negative feedback — registry ready at launch
     ),
 }
 

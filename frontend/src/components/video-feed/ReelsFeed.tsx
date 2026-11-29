@@ -1,23 +1,96 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { MapPin, Volume2, VolumeX } from "lucide-react";
+import { Heart, MapPin, MessageCircle, Volume2, VolumeX } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
+import { useAuthModal } from "@/lib/auth-modal-context";
+import {
+  getReels,
+  isReelsFeatureUnavailable,
+  likeReel,
+  recordReelView,
+  unlikeReel,
+} from "@/lib/api-client";
 import type { Reel } from "@/types";
+import { ReelCommentsSheet } from "./ReelCommentsSheet";
+
+type ReelOverride = Partial<Pick<Reel, "likedByMe" | "likes" | "comments">>;
 
 /**
  * Vertical, snap-scrolling reel feed. Only the reel that is at least 60%
  * visible plays; everything else is paused. Muted autoplay works on mobile
  * browsers; tapping the video (or the speaker button) changes the sound.
+ *
+ * Likes/comments are built against BACKEND-REELS-CONTRACT.md. When those
+ * endpoints answer 404/405/501 the buttons are hidden for the session; a
+ * count the API did not send is hidden rather than shown as 0.
  */
 export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: boolean }) {
   const feedRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef(new Map<string, HTMLVideoElement>());
+  const likeBusy = useRef(new Set<string>());
+  const viewed = useRef(new Set<string>());
+  // Interactions (like/comment count) live here so fresh server props still win.
+  const [overrides, setOverrides] = useState<Record<string, ReelOverride>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
+  const [likeAvailable, setLikeAvailable] = useState(true);
+  const [commentsAvailable, setCommentsAvailable] = useState(true);
+  const [commentsReelId, setCommentsReelId] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState(false);
+
+  const { isLoggedIn } = useAuth();
+  const { openLogin } = useAuthModal();
+
+  const items = reels.map((reel) => {
+    const override = overrides[reel.id];
+    return override ? { ...reel, ...override } : reel;
+  });
 
   // Before the observer reports anything, the first reel is the active one.
-  const currentId = activeId ?? reels[0]?.id ?? null;
+  const currentId = activeId ?? items[0]?.id ?? null;
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 1023px)");
+    const update = () => setIsMobile(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  // The page is server-rendered without the guest's token, so `liked_by_me`
+  // is always false there. Re-read the counts once signed in (real data only).
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    let cancelled = false;
+    getReels(50)
+      .then((rows) => {
+        if (cancelled) return;
+        const patch: Record<string, ReelOverride> = {};
+        for (const row of rows) {
+          if (
+            row.likes === undefined &&
+            row.comments === undefined &&
+            row.likedByMe === undefined
+          ) {
+            continue;
+          }
+          patch[row.id] = {
+            ...(row.likes !== undefined ? { likes: row.likes } : {}),
+            ...(row.comments !== undefined ? { comments: row.comments } : {}),
+            ...(row.likedByMe !== undefined ? { likedByMe: row.likedByMe } : {}),
+          };
+        }
+        if (Object.keys(patch).length > 0) {
+          setOverrides((current) => ({ ...patch, ...current }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoggedIn]);
 
   useEffect(() => {
     const root = feedRef.current;
@@ -41,9 +114,12 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     return () => observer.disconnect();
   }, [reels]);
 
+  // The comments sheet pauses playback on phones so it never plays behind the sheet.
+  const pauseForSheet = isMobile && commentsReelId !== null;
+
   useEffect(() => {
     for (const [id, video] of videoRefs.current) {
-      if (id === currentId) {
+      if (id === currentId && !pauseForSheet) {
         video.muted = muted;
         const playing = video.play();
         if (playing) {
@@ -58,7 +134,71 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
         video.pause();
       }
     }
-  }, [currentId, muted]);
+  }, [currentId, muted, pauseForSheet]);
+
+  // Count one view per reel per session; failures are ignored by the API helper.
+  useEffect(() => {
+    if (!currentId || viewed.current.has(currentId)) return;
+    viewed.current.add(currentId);
+    recordReelView(currentId);
+  }, [currentId]);
+
+  const handleCommentsUnavailable = useCallback(() => {
+    setCommentsAvailable(false);
+    setCommentsReelId(null);
+  }, []);
+
+  async function toggleLike(reel: Reel) {
+    if (!likeAvailable || likeBusy.current.has(reel.id)) return;
+    if (!isLoggedIn) {
+      openLogin();
+      return;
+    }
+
+    const wasLiked = Boolean(reel.likedByMe);
+    const previousLikes = reel.likes;
+    likeBusy.current.add(reel.id);
+
+    setOverrides((current) => ({
+      ...current,
+      [reel.id]: {
+        likedByMe: !wasLiked,
+        likes:
+          previousLikes === undefined
+            ? undefined
+            : Math.max(0, previousLikes + (wasLiked ? -1 : 1)),
+      },
+    }));
+
+    try {
+      const count = wasLiked ? await unlikeReel(reel.id) : await likeReel(reel.id);
+      setOverrides((current) => ({
+        ...current,
+        [reel.id]: {
+          likedByMe: !wasLiked,
+          likes: Number.isFinite(count) ? count : previousLikes,
+        },
+      }));
+    } catch (err) {
+      setOverrides((current) => ({
+        ...current,
+        [reel.id]: { likedByMe: wasLiked, likes: previousLikes },
+      }));
+      if (isReelsFeatureUnavailable(err)) setLikeAvailable(false);
+    } finally {
+      likeBusy.current.delete(reel.id);
+    }
+  }
+
+  function changeCommentCount(reelId: string, delta: number) {
+    const reel = items.find((item) => item.id === reelId);
+    if (!reel || reel.comments === undefined) return;
+    const nextCount = Math.max(0, reel.comments + delta);
+    setOverrides((current) => ({
+      ...current,
+      [reelId]: { ...current[reelId], comments: nextCount },
+    }));
+  }
 
   if (failed) {
     return (
@@ -68,96 +208,160 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     );
   }
 
-  if (reels.length === 0) {
+  if (items.length === 0) {
     return (
-      <p className="rounded-card border border-dashed border-border py-14 text-center text-sm text-ink-soft">
-        No videos yet.
-      </p>
+      <div className="rounded-card border border-dashed border-border py-14 text-center">
+        <p className="text-sm text-ink-soft">No videos yet.</p>
+        <Link
+          href="/"
+          className="mt-3 inline-flex items-center justify-center rounded-full border border-brand-500 px-4 py-1.5 text-sm font-semibold text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"
+        >
+          Back to home
+        </Link>
+      </div>
     );
   }
 
   return (
-    <div
-      ref={feedRef}
-      className="h-[calc(100dvh-15rem)] min-h-[320px] snap-y snap-mandatory overflow-y-auto overscroll-contain rounded-card lg:mx-auto lg:h-auto lg:max-w-lg lg:snap-none lg:space-y-6 lg:overflow-visible"
-    >
-      {reels.map((reel) => {
-        const isActive = currentId === reel.id;
-        return (
-          <section
-            key={reel.id}
-            data-reel-id={reel.id}
-            aria-label={reel.hotelName ? `Reel from ${reel.hotelName}` : "Stay reel"}
-            onClick={(event) => {
-              // Tapping the video toggles sound; buttons and links keep their job.
-              if ((event.target as HTMLElement).closest("a,button")) return;
-              setMuted((current) => !current);
-            }}
-            className="relative flex h-full w-full snap-start items-end justify-center overflow-hidden rounded-card bg-black lg:h-[75vh]"
-          >
-            <video
-              ref={(node) => {
-                if (node) videoRefs.current.set(reel.id, node);
-                else videoRefs.current.delete(reel.id);
+    <>
+      <div
+        ref={feedRef}
+        className="h-[calc(100dvh-15rem)] min-h-[320px] snap-y snap-mandatory overflow-y-auto overscroll-contain rounded-card lg:mx-auto lg:h-auto lg:max-w-lg lg:snap-none lg:space-y-6 lg:overflow-visible"
+      >
+        {items.map((reel) => {
+          const isActive = currentId === reel.id;
+          return (
+            <section
+              key={reel.id}
+              data-reel-id={reel.id}
+              aria-label={reel.hotelName ? `Reel from ${reel.hotelName}` : "Stay reel"}
+              onClick={(event) => {
+                // Tapping the video toggles sound; buttons and links keep their job.
+                if ((event.target as HTMLElement).closest("a,button")) return;
+                setMuted((current) => !current);
               }}
-              src={reel.videoUrl}
-              poster={reel.posterUrl || undefined}
-              muted
-              loop
-              playsInline
-              preload={isActive ? "auto" : "metadata"}
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-
-            <div
-              aria-hidden
-              className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent"
-            />
-
-            <button
-              type="button"
-              onClick={() => setMuted((current) => !current)}
-              aria-label={muted ? "Unmute video" : "Mute video"}
-              className="absolute right-3 top-3 z-10 flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70"
+              className="relative flex h-full w-full snap-start items-end justify-center overflow-hidden rounded-card bg-black lg:h-[75vh]"
             >
-              {muted ? (
-                <VolumeX aria-hidden className="size-5" />
-              ) : (
-                <Volume2 aria-hidden className="size-5" />
-              )}
-            </button>
+              <video
+                ref={(node) => {
+                  if (node) videoRefs.current.set(reel.id, node);
+                  else videoRefs.current.delete(reel.id);
+                }}
+                src={reel.videoUrl}
+                poster={reel.posterUrl || undefined}
+                muted
+                loop
+                playsInline
+                preload={isActive ? "auto" : "metadata"}
+                className="absolute inset-0 h-full w-full object-cover"
+              />
 
-            <div className="relative z-10 w-full space-y-2 p-5 text-white">
-              {reel.hotelName && (
-                <h2 className="text-lg font-bold leading-tight">{reel.hotelName}</h2>
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent"
+              />
+
+              <button
+                type="button"
+                onClick={() => setMuted((current) => !current)}
+                aria-label={muted ? "Unmute video" : "Mute video"}
+                className="absolute right-3 top-3 z-10 flex size-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur transition-colors hover:bg-black/70"
+              >
+                {muted ? (
+                  <VolumeX aria-hidden className="size-5" />
+                ) : (
+                  <Volume2 aria-hidden className="size-5" />
+                )}
+              </button>
+
+              {(likeAvailable || commentsAvailable) && (
+                <div className="absolute bottom-28 right-3 z-10 flex flex-col items-center gap-3">
+                  {likeAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleLike(reel)}
+                      aria-pressed={Boolean(reel.likedByMe)}
+                      aria-label={
+                        reel.likedByMe
+                          ? `Unlike this reel${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
+                          : `Like this reel${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
+                      }
+                      className="flex flex-col items-center gap-0.5 text-white"
+                    >
+                      <span className="flex size-11 items-center justify-center rounded-full bg-black/45 backdrop-blur transition-colors hover:bg-black/65">
+                        <Heart
+                          aria-hidden
+                          className={`size-5 ${reel.likedByMe ? "text-red-500" : ""}`}
+                          fill={reel.likedByMe ? "currentColor" : "none"}
+                        />
+                      </span>
+                      {reel.likes !== undefined && (
+                        <span className="text-xs font-semibold tabular-nums">{reel.likes}</span>
+                      )}
+                    </button>
+                  )}
+
+                  {commentsAvailable && (
+                    <button
+                      type="button"
+                      onClick={() => setCommentsReelId(reel.id)}
+                      aria-label={`Comments${
+                        reel.comments !== undefined ? `, ${reel.comments}` : ""
+                      }`}
+                      className="flex flex-col items-center gap-0.5 text-white"
+                    >
+                      <span className="flex size-11 items-center justify-center rounded-full bg-black/45 backdrop-blur transition-colors hover:bg-black/65">
+                        <MessageCircle aria-hidden className="size-5" />
+                      </span>
+                      {reel.comments !== undefined && (
+                        <span className="text-xs font-semibold tabular-nums">{reel.comments}</span>
+                      )}
+                    </button>
+                  )}
+                </div>
               )}
-              {reel.location && (
-                <p className="flex items-center gap-1.5 text-sm text-white/80">
-                  <MapPin aria-hidden className="size-3.5 shrink-0" />
-                  {reel.location}
-                </p>
-              )}
-              {reel.startingPrice !== undefined && reel.startingPrice > 0 && (
-                <p className="text-sm font-semibold">
-                  From NPR {reel.startingPrice.toLocaleString("en-US")} / night
-                </p>
-              )}
-              {reel.caption && (
-                <p className="line-clamp-2 text-sm text-white/80">{reel.caption}</p>
-              )}
-              {reel.hotelId && (
-                <Link
-                  href={`/hotels/${reel.hotelId}`}
-                  className="mt-2 inline-flex items-center justify-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-white/90"
-                >
-                  View stay
-                </Link>
-              )}
-            </div>
-          </section>
-        );
-      })}
-    </div>
+
+              <div className="relative z-10 w-full space-y-2 p-5 pr-16 text-white">
+                {reel.hotelName && (
+                  <h2 className="text-lg font-bold leading-tight">{reel.hotelName}</h2>
+                )}
+                {reel.location && (
+                  <p className="flex items-center gap-1.5 text-sm text-white/80">
+                    <MapPin aria-hidden className="size-3.5 shrink-0" />
+                    {reel.location}
+                  </p>
+                )}
+                {reel.startingPrice !== undefined && reel.startingPrice > 0 && (
+                  <p className="text-sm font-semibold">
+                    From NPR {reel.startingPrice.toLocaleString("en-US")} / night
+                  </p>
+                )}
+                {reel.caption && (
+                  <p className="line-clamp-2 text-sm text-white/80">{reel.caption}</p>
+                )}
+                {reel.hotelId && (
+                  <Link
+                    href={`/hotels/${reel.hotelId}`}
+                    className="mt-2 inline-flex items-center justify-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-white/90"
+                  >
+                    View stay
+                  </Link>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+
+      {commentsReelId && (
+        <ReelCommentsSheet
+          reelId={commentsReelId}
+          onClose={() => setCommentsReelId(null)}
+          onCountDelta={(delta) => changeCommentCount(commentsReelId, delta)}
+          onUnavailable={handleCommentsUnavailable}
+        />
+      )}
+    </>
   );
 }
 

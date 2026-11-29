@@ -13,6 +13,7 @@ import { useIdleLogout } from "./useIdleLogout";
 const segmentLabels: Record<string, string> = {
   hotels: "Hotels",
   new: "Add hotel",
+  reels: "Reels",
   bookings: "Bookings",
   revenue: "Revenue",
   inbox: "Inbox",

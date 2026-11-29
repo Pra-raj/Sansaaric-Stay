@@ -47,8 +47,14 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
   const [videoConfirm, setVideoConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  // A chosen video waits here until the admin adds an optional caption/poster.
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [posterFile, setPosterFile] = useState<File | null>(null);
+  const [caption, setCaption] = useState("");
+
   const photoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const posterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,7 +106,7 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
       const key = `${Date.now()}-${file.name}-${Math.random().toString(36).slice(2, 8)}`;
       setPhotoUploads((current) => [...current, { key, name: file.name, progress: 0 }]);
       try {
-        await uploadHotelPhoto(hotelId, file, (progress) => {
+        await uploadHotelPhoto(hotelId, file, undefined, (progress) => {
           setPhotoUploads((current) =>
             current.map((item) => (item.key === key ? { ...item, progress } : item)),
           );
@@ -160,7 +166,7 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
     }
   }
 
-  async function handleVideoFile(fileList: FileList | null) {
+  function pickVideo(fileList: FileList | null) {
     const file = fileList?.[0];
     if (!file) return;
     setActionError("");
@@ -170,12 +176,46 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
       setActionError(problem);
       return;
     }
+    setVideoFile(file);
+    setPosterFile(null);
+    setCaption(video?.caption ?? "");
+  }
 
+  function pickPoster(fileList: FileList | null) {
+    const file = fileList?.[0];
+    if (!file) return;
+    setActionError("");
+    const problem = validatePhotoFile(file);
+    if (problem) {
+      setActionError(problem);
+      return;
+    }
+    setPosterFile(file);
+  }
+
+  function cancelVideoUpload() {
+    setVideoFile(null);
+    setPosterFile(null);
+    setCaption("");
+    setVideoProgress(null);
+  }
+
+  async function submitVideo() {
+    if (!videoFile) return;
+    setActionError("");
+    setNotice("");
     setBusy(true);
     setVideoProgress(0);
     try {
-      await uploadHotelVideo(hotelId, file, setVideoProgress);
-      setNotice("Video uploaded.");
+      await uploadHotelVideo(hotelId, videoFile, {
+        poster: posterFile,
+        caption,
+        onProgress: setVideoProgress,
+      });
+      setNotice(video ? "Video replaced." : "Video uploaded.");
+      setVideoFile(null);
+      setPosterFile(null);
+      setCaption("");
       await refresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Couldn't upload the video. Try again.");
@@ -403,7 +443,7 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
           <div className="mt-6">
             <h3 className="mb-2 text-sm font-semibold">Video</h3>
 
-            {video ? (
+            {video && (
               <div className="space-y-2">
                 <video
                   src={video.url}
@@ -412,50 +452,59 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
                   playsInline
                   className="aspect-video w-full max-w-md rounded-lg bg-black"
                 />
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => videoInputRef.current?.click()}
-                    disabled={busy}
-                    className="rounded-full border border-brand-500 px-3.5 py-1.5 text-xs font-semibold text-brand-600 hover:bg-brand-50 disabled:opacity-50 dark:hover:bg-brand-500/10"
-                  >
-                    Replace video
-                  </button>
-                  {videoConfirm ? (
-                    <>
-                      <span className="text-xs text-ink-soft">
-                        Remove this video? This cannot be undone.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void removeVideo()}
-                        disabled={busy}
-                        className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                      >
-                        Yes, remove
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVideoConfirm(false)}
-                        disabled={busy}
-                        className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-bg disabled:opacity-50"
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
+                {video.caption && (
+                  <p className="max-w-md text-xs text-ink-soft">
+                    <span className="font-semibold text-ink">Caption:</span> {video.caption}
+                  </p>
+                )}
+                {!videoFile && (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setVideoConfirm(true)}
+                      onClick={() => videoInputRef.current?.click()}
                       disabled={busy}
-                      className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-bg hover:text-red-600 disabled:opacity-50"
+                      className="rounded-full border border-brand-500 px-3.5 py-1.5 text-xs font-semibold text-brand-600 hover:bg-brand-50 disabled:opacity-50 dark:hover:bg-brand-500/10"
                     >
-                      Remove video
+                      Replace video
                     </button>
-                  )}
-                </div>
+                    {videoConfirm ? (
+                      <>
+                        <span className="text-xs text-ink-soft">
+                          Remove this video? This cannot be undone.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void removeVideo()}
+                          disabled={busy}
+                          className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          Yes, remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setVideoConfirm(false)}
+                          disabled={busy}
+                          className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-bg disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setVideoConfirm(true)}
+                        disabled={busy}
+                        className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-bg hover:text-red-600 disabled:opacity-50"
+                      >
+                        Remove video
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-            ) : (
+            )}
+
+            {!video && !videoFile && (
               <>
                 <label
                   htmlFor="hotel-video-input"
@@ -485,11 +534,103 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
               accept={VIDEO_ACCEPT}
               disabled={busy}
               onChange={(event) => {
-                void handleVideoFile(event.target.files);
+                pickVideo(event.target.files);
                 event.target.value = "";
               }}
               className="sr-only"
             />
+
+            {videoFile && (
+              <div className="mt-3 space-y-3 rounded-lg border border-border/60 bg-bg p-3">
+                <p className="min-w-0 break-words text-sm">
+                  <span className="font-semibold">Selected video:</span> {videoFile.name}
+                </p>
+
+                <div>
+                  <label
+                    htmlFor="hotel-video-caption"
+                    className="mb-1 block text-xs font-semibold"
+                  >
+                    Caption (optional)
+                  </label>
+                  <textarea
+                    id="hotel-video-caption"
+                    rows={3}
+                    maxLength={500}
+                    value={caption}
+                    onChange={(event) => setCaption(event.target.value)}
+                    disabled={busy}
+                    placeholder="Say something about this stay…"
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-brand-500 disabled:opacity-60"
+                  />
+                  <p className="mt-1 text-right text-[11px] tabular-nums text-ink-soft">
+                    {caption.length}/500
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-xs font-semibold">Poster image (optional)</p>
+                  <p className="text-[11px] text-ink-soft">
+                    JPG, PNG or WebP up to 8 MB. Shown before the video plays.
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => posterInputRef.current?.click()}
+                      disabled={busy}
+                      className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface disabled:opacity-50"
+                    >
+                      Choose poster
+                    </button>
+                    {posterFile && (
+                      <>
+                        <span className="min-w-0 max-w-[14rem] truncate text-xs text-ink-soft">
+                          {posterFile.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPosterFile(null)}
+                          disabled={busy}
+                          className="text-xs font-semibold text-ink-soft hover:text-red-600 disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <input
+                    ref={posterInputRef}
+                    type="file"
+                    accept={PHOTO_ACCEPT}
+                    disabled={busy}
+                    onChange={(event) => {
+                      pickPoster(event.target.files);
+                      event.target.value = "";
+                    }}
+                    className="sr-only"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void submitVideo()}
+                    disabled={busy}
+                    className="rounded-full bg-brand-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
+                  >
+                    {busy ? "Uploading…" : video ? "Replace video" : "Upload video"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cancelVideoUpload}
+                    disabled={busy}
+                    className="rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-surface disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
 
             {videoProgress !== null && (
               <div className="mt-3 text-xs text-ink-soft">
@@ -511,6 +652,12 @@ export function HotelMediaPanel({ hotelId }: { hotelId: string }) {
                   />
                 </div>
               </div>
+            )}
+
+            {video && !videoFile && (
+              <p className="mt-2 text-[11px] text-ink-soft">
+                To change the caption, upload the video again.
+              </p>
             )}
           </div>
         </>

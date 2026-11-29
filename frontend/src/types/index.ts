@@ -42,11 +42,16 @@ export interface HotelPhoto {
   url: string;
   /** 0 = cover photo. */
   position: number;
+  /** Accessibility text the admin typed for this photo. */
+  alt?: string;
 }
 
 export interface HotelVideo {
+  /** Backend video id (the reel id in the likes/comments endpoints). */
+  id?: string;
   url: string;
   posterUrl?: string;
+  caption?: string;
 }
 
 /** Shape of GET /hotels/{id}/media. */
@@ -66,7 +71,43 @@ export interface Reel {
   /** Price per night in NPR, when the API sends one. */
   startingPrice?: number;
   caption?: string;
+  /** Engagement counts. Absent until the backend ships them — never defaulted to 0. */
+  likes?: number;
+  comments?: number;
+  views?: number;
+  /** True when the logged-in guest has liked this reel. */
+  likedByMe?: boolean;
 }
+
+/** One comment on a reel (GET /reels/{id}/comments). */
+export interface ReelComment {
+  id: string;
+  text: string;
+  createdAt: string;
+  authorName: string;
+  /** Only the staff comment list sends an email address. */
+  authorEmail?: string;
+}
+
+/**
+ * One row of the admin reels overview: a hotel plus its video (a reel is a
+ * hotel's video). `error` marks a row whose media could not be loaded.
+ */
+export interface AdminReelRow {
+  hotelId: string;
+  hotelName: string;
+  location: string;
+  status: HotelStatus;
+  video: HotelVideo | null;
+  photoCount: number;
+  /** Media request failed for this hotel; the row is not a page error. */
+  error?: boolean;
+  /** Counts from GET /reels, only when the backend sends them. */
+  likes?: number;
+  comments?: number;
+  views?: number;
+}
+
 
 export interface BookingDraft {
   hotelId: string;

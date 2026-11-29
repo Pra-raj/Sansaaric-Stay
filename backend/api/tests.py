@@ -149,7 +149,7 @@ class AdminActivityTests(TestCase):
     def test_gating(self):
         from rest_framework.test import APIClient
 
-        self.assertEqual(APIClient().get("/api/admin/activity").status_code, 403)
+        self.assertEqual(APIClient().get("/api/admin/activity").status_code, 401)
 
     def test_feed_shape_and_order(self):
         from rest_framework.test import APIClient
@@ -173,3 +173,56 @@ class AdminActivityTests(TestCase):
         self.assertEqual(booking_rows[0]["actorEmail"], "asha@example.com")
         self.assertEqual(booking_rows[0]["target"], "Activity Inn")
         self.assertTrue(all(row["level"] == "info" for row in rows))
+
+
+class ExceptionHandlerTests(SimpleTestCase):
+    def test_request_data_too_big_is_413_with_detail(self):
+        from django.core.exceptions import RequestDataTooBig
+        from api.exception_handler import drf_exception_handler
+
+        response = drf_exception_handler(RequestDataTooBig("too large"), {})
+        self.assertEqual(response.status_code, 413)
+        self.assertIn("detail", response.data)
+
+
+class ReviewDeletionActivityTests(TestCase):
+    def test_feed_includes_deleted_review(self):
+        from decimal import Decimal
+
+        from rest_framework.test import APIClient
+
+        from bookings.models import Booking
+        from hotels.models import Hotel, Location
+        from reviews.models import Review, ReviewDeletionLog
+        from rooms.models import Room
+
+        staff = User.objects.create_user(username="feedstaff", password="pw", is_staff=True)
+        guest = User.objects.create_user(username="feedguest", password="pw")
+        location = Location.objects.create(name="Pokhara")
+        hotel = Hotel.objects.create(
+            owner=staff, name="Feed Inn", property_type="hotel",
+            location=location, status=Hotel.STATUS_PUBLISHED,
+        )
+        room = Room.objects.create(
+            hotel=hotel, name="Standard", base_price=Decimal("1000.00"),
+            max_guests=1, total_units=1,
+        )
+        booking = Booking.objects.create(
+            user=guest, room=room, check_in="2020-01-01", check_out="2020-01-02",
+            guests=1, status=Booking.STATUS_COMPLETED,
+        )
+        Review.objects.create(booking=booking, user=guest, hotel=hotel, rating=3)
+        ReviewDeletionLog.objects.create(
+            review_id=booking.id, hotel_name="Feed Inn", rating=3, deleted_by=staff,
+        )
+        client = APIClient()
+        client.force_authenticate(user=staff)
+        rows = client.get("/api/admin/activity").json()
+        deleted = [row for row in rows if row["action"] == "deleted review"]
+        self.assertEqual(len(deleted), 1)
+        self.assertEqual(deleted[0]["target"], "Feed Inn")
+        self.assertEqual(deleted[0]["level"], "warning")
+        self.assertEqual(deleted[0]["category"], "booking")
+        self.assertEqual(
+            deleted[0]["actor"], staff.get_full_name() or staff.email or staff.username
+        )

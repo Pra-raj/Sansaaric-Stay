@@ -36,7 +36,7 @@ class AdminActivityView(APIView):
         from chat.models import Conversation
         from document_ingestion.models import ReferenceDocument
         from hotels.models import Hotel
-        from reviews.models import Review
+        from reviews.models import Review, ReviewDeletionLog
 
         entries = []
         for hotel in Hotel.objects.select_related("owner", "location").order_by("-created_at")[:_PER_SOURCE]:
@@ -75,6 +75,18 @@ class AdminActivityView(APIView):
                 "action": "left a review",
                 "target": review.hotel.name,
                 "level": "info",
+            })
+        for log in ReviewDeletionLog.objects.select_related("deleted_by").order_by("-created_at")[:_PER_SOURCE]:
+            name, email = _actor(log.deleted_by, fallback="Staff")
+            entries.append({
+                "id": f"review-delete-{log.pk}",
+                "at": log.created_at.isoformat(),
+                "actor": name,
+                "actorEmail": email,
+                "category": "booking",
+                "action": "deleted review",
+                "target": log.hotel_name,
+                "level": "warning",
             })
         for conversation in Conversation.objects.select_related("user").order_by("-created_at")[:_PER_SOURCE]:
             name, email = _actor(conversation.user, fallback=conversation.title or "Guest")

@@ -40,3 +40,23 @@ class Review(models.Model):
 
     def __str__(self):
         return f"Review {self.id} by {self.user}"
+
+
+class ReviewDeletionLog(models.Model):
+    review_id = models.UUIDField()
+    hotel_name = models.CharField(max_length=255)
+    rating = models.PositiveIntegerField()
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="review_deletions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Deleted review {self.review_id}"

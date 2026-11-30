@@ -146,6 +146,17 @@ class RecommendationResponseSerializer(serializers.Serializer):
     results = HotelSummarySerializer(many=True)
 
 
+class ReelResponseSerializer(serializers.Serializer):
+    """Reel feed envelope; `next`/`previous` are null because ranking is limit-based."""
+
+    strategy = serializers.CharField()
+    cold_start = serializers.BooleanField()
+    count = serializers.IntegerField(help_text="Total visible reels available.")
+    next = serializers.CharField(allow_null=True)
+    previous = serializers.CharField(allow_null=True)
+    results = ReelSerializer(many=True)
+
+
 def serialize_results(scored, hotels_by_id, strategy, cold_start) -> dict:
     """Render ``{strategy, cold_start, results}`` preserving the scored order.
 

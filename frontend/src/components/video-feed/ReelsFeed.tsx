@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useAuthModal } from "@/lib/auth-modal-context";
+import { useSaved } from "@/lib/saved-context";
 import {
   getReels,
   isReelsFeatureUnavailable,
@@ -34,18 +35,23 @@ type ReelOverride = Partial<Pick<Reel, "likedByMe" | "likes" | "comments">>;
  * count the API did not send is hidden rather than shown as 0.
  */
 export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]; failed?: boolean }) {
-  const [reels, setReels] = useState<Reel[]>(reelsProp ?? []);
-  const [loading, setLoading] = useState(!reelsProp || reelsProp.length === 0);
+  const [fetchedReels, setFetchedReels] = useState<Reel[]>([]);
+  const [loading, setLoading] = useState(!reelsProp);
+  // Fresh server props always win; client fetch is only the no-prop fallback.
+  const reels = reelsProp ?? fetchedReels;
   const feedRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef(new Map<string, HTMLVideoElement>());
   const likeBusy = useRef(new Set<string>());
   const viewed = useRef(new Set<string>());
   const impressed = useRef(new Set<string>());
+  const completed = useRef(new Set<string>());
+  const previousActive = useRef<string | null>(null);
   // Interactions (like/comment count) live here so fresh server props still win.
   const [overrides, setOverrides] = useState<Record<string, ReelOverride>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
-  const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
+  // Reels are saved by hotel id, the same key used by hotel cards.
+  const { isSaved: isSavedHotel, toggleSaved: toggleSavedHotel } = useSaved();
   const [likeAvailable, setLikeAvailable] = useState(true);
   const [commentsAvailable, setCommentsAvailable] = useState(true);
   const [commentsReelId, setCommentsReelId] = useState<string | null>(null);
@@ -54,17 +60,12 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
   const { isLoggedIn } = useAuth();
   const { openLogin } = useAuthModal();
 
-  // Fetch ranked reels when no prop is provided.
+  // Fetch ranked reels only when no server prop is provided.
   useEffect(() => {
-    if (reelsProp) {
-      setReels(reelsProp);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+    if (reelsProp) return;
     getReels(20).then(
       (fetched) => {
-        setReels(fetched);
+        setFetchedReels(fetched);
         setLoading(false);
       },
       () => {
@@ -184,6 +185,16 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
     trackReelEvent(currentItemId, "view", { surface: "feed" });
   }, [currentItemId]);
 
+  // Leaving a watched-but-unfinished reel is negative feedback (registry `skip`).
+  useEffect(() => {
+    const previous = previousActive.current;
+    if (previous && previous !== currentItemId && viewed.current.has(previous) &&
+        !completed.current.has(previous)) {
+      trackReelEvent(previous, "skip", { surface: "feed" });
+    }
+    previousActive.current = currentItemId;
+  }, [currentItemId]);
+
   const handleCommentsUnavailable = useCallback(() => {
     setCommentsAvailable(false);
     setCommentsReelId(null);
@@ -203,6 +214,7 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
     setOverrides((current) => ({
       ...current,
       [reel.id]: {
+        ...current[reel.id],
         likedByMe: !wasLiked,
         likes:
           previousLikes === undefined
@@ -210,16 +222,18 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
             : Math.max(0, previousLikes + (wasLiked ? -1 : 1)),
       },
     }));
-    if (!wasLiked) {
-      trackReelEvent(reel.hotelId || reel.id, "like", { surface: "feed" });
-    }
 
     try {
       const hotelId = reel.hotelId || reel.id;
       const count = wasLiked ? await unlikeReel(hotelId) : await likeReel(hotelId);
+      // Only record engagement the backend actually accepted.
+      if (!wasLiked) {
+        trackReelEvent(hotelId, "like", { surface: "feed" });
+      }
       setOverrides((current) => ({
         ...current,
         [reel.id]: {
+          ...current[reel.id],
           likedByMe: !wasLiked,
           likes: Number.isFinite(count) ? count : previousLikes,
         },
@@ -227,7 +241,7 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
     } catch (err) {
       setOverrides((current) => ({
         ...current,
-        [reel.id]: { likedByMe: wasLiked, likes: previousLikes },
+        [reel.id]: { ...current[reel.id], likedByMe: wasLiked, likes: previousLikes },
       }));
       if (isReelsFeatureUnavailable(err)) setLikeAvailable(false);
     } finally {
@@ -235,13 +249,14 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
     }
   }
 
-  function changeCommentCount(reelId: string, delta: number) {
-    const reel = items.find((item) => item.hotelId === reelId || item.id === reelId);
+  function changeCommentCount(hotelId: string, delta: number) {
+    // `commentsReelId` is a hotel id; overrides are keyed by the reel's video id.
+    const reel = items.find((item) => item.hotelId === hotelId || item.id === hotelId);
     if (!reel || reel.comments === undefined) return;
     const nextCount = Math.max(0, reel.comments + delta);
     setOverrides((current) => ({
       ...current,
-      [reelId]: { ...current[reelId], comments: nextCount },
+      [reel.id]: { ...current[reel.id], comments: nextCount },
     }));
   }
 
@@ -283,7 +298,7 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
       >
         {items.map((reel) => {
           const isActive = currentId === reel.id;
-          const isSaved = savedIds.has(reel.id);
+          const isSaved = isSavedHotel(reel.hotelId || reel.id);
           return (
             <section
               key={reel.id}
@@ -307,6 +322,14 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
                 loop
                 playsInline
                 preload={isActive ? "auto" : "metadata"}
+                onTimeUpdate={(event) => {
+                  const video = event.currentTarget;
+                  if (!video.duration || video.currentTime / video.duration < 0.9) return;
+                  const id = reel.hotelId || reel.id;
+                  if (completed.current.has(id)) return;
+                  completed.current.add(id);
+                  trackReelEvent(id, "complete", { surface: "feed" });
+                }}
                 className="absolute inset-0 h-full w-full object-cover"
               />
 
@@ -377,18 +400,11 @@ export function ReelsFeed({ reels: reelsProp, failed = false }: { reels?: Reel[]
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
-                      const wasSaved = savedIds.has(reel.id);
-                      setSavedIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(reel.id)) {
-                          next.delete(reel.id);
-                        } else {
-                          next.add(reel.id);
-                        }
-                        return next;
-                      });
+                      const hotelId = reel.hotelId || reel.id;
+                      const wasSaved = isSavedHotel(hotelId);
+                      toggleSavedHotel(hotelId);
                       if (!wasSaved) {
-                        trackReelEvent(reel.hotelId || reel.id, "save", { surface: "feed" });
+                        trackReelEvent(hotelId, "save", { surface: "feed" });
                       }
                     }}
                     aria-label={isSaved ? "Unsave reel" : "Save reel"}

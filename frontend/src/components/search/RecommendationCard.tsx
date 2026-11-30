@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { Hotel } from "@/types";
 import Link from "next/link";
 import { trackEvent } from "@/lib/api-client";
 import { useSaved } from "@/lib/saved-context";
 import { getSeedMedia } from "@/lib/seed-media";
 import { guestPriceLabel, hasHotelPrice } from "@/lib/hotel-price";
+
+// Survives filter-driven unmount/remount so one card emits one impression.
+const impressed = new Set<string>();
 
 function RecommendationCard({
   hotel,
@@ -18,11 +21,10 @@ function RecommendationCard({
   const { isSaved, toggleSaved } = useSaved();
   const saved = isSaved(hotel.id);
   const media = getSeedMedia(hotel.name);
-  const impressed = useRef(false);
 
   useEffect(() => {
-    if (impressed.current) return;
-    impressed.current = true;
+    if (impressed.has(hotel.id)) return;
+    impressed.add(hotel.id);
     void trackEvent("hotel", hotel.id, "impression", { source_surface: surface });
   }, [hotel.id, surface]);
 

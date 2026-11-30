@@ -26,6 +26,7 @@ ACTION_MAP = {
     REEL: (
         "impression",
         "view",        # seconds watched in context
+        "click",       # reel tile opened (home strip / feed)
         "complete",
         "like",
         "save",

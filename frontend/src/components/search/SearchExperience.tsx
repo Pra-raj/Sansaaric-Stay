@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { trackEvent } from "@/lib/api-client";
+import { getHotels, trackEvent } from "@/lib/api-client";
 import { FilterPanel, type Filters } from "./FilterPanel";
 import RecommendationCard from "./RecommendationCard";
 import { RevealList } from "@/components/ui/Reveal";
@@ -31,6 +31,23 @@ export function SearchExperience({
   });
 
   const [sort, setSort] = useState("recommended");
+  const [recommendedHotels, setRecommendedHotels] = useState<Hotel[] | null>(null);
+
+  // "Sort: Recommended" must use the ranking backend, not local array order.
+  useEffect(() => {
+    if (sort !== "recommended") return;
+    let alive = true;
+    getHotels({ sort: "recommended" })
+      .then((rows) => {
+        if (alive) setRecommendedHotels(rows);
+      })
+      .catch(() => {
+        if (alive) setRecommendedHotels(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [sort]);
 
   // Debounced search beacon: the query text is truncated at the API boundary.
   useEffect(() => {
@@ -57,8 +74,10 @@ export function SearchExperience({
     const min = filters.minPrice ? Number(filters.minPrice) : null;
     const max = filters.maxPrice ? Number(filters.maxPrice) : null;
     const locationQuery = filters.location;
+    const source =
+      sort === "recommended" && recommendedHotels ? recommendedHotels : hotels;
 
-    let filtered = hotels.filter((hotel) => {
+    let filtered = source.filter((hotel) => {
       if (!matchesLocation(hotel, locationQuery)) return false;
 
       if (
@@ -87,7 +106,7 @@ export function SearchExperience({
       filtered = [...filtered].sort((a, b) => b.rating - a.rating);
 
     return filtered;
-  }, [filters, hotels, sort]);
+  }, [filters, hotels, recommendedHotels, sort]);
 
   return (
     <>

@@ -740,7 +740,7 @@ export function ReelsAdminView() {
 
       {commentsRow && commentsRow.video?.id && (
         <ReelCommentsPanel
-          reelId={commentsRow.video.id}
+          reelId={commentsRow.hotelId}
           hotelName={commentsRow.hotelName}
           onClose={() => setCommentsRow(null)}
         />

@@ -273,6 +273,20 @@ class EventsEndpointTests(RecoTestCase):
         # The search text is truncated at the registry boundary (privacy).
         self.assertLessEqual(len(event.context["query"]), registry.MAX_CONTEXT_SEARCH_TEXT)
 
+    def test_context_is_whitelisted_and_timestamp_bounded(self):
+        stale = (timezone.now() - timedelta(days=400)).isoformat()
+        response = self.post_events({
+            "events": [self.event(
+                context={"source_surface": "home", "email": "guest@example.com"},
+                ts=stale,
+            )]
+        })
+        self.assertEqual(response.status_code, 204)
+        event = TrackingEvent.objects.get()
+        self.assertEqual(event.context, {"source_surface": "home"})
+        # An out-of-range client ts falls back to server time.
+        self.assertGreater(event.created_at, timezone.now() - timedelta(minutes=5))
+
     def test_replayed_id_is_idempotent(self):
         same = self.event()
         self.post_events({"events": [same]})
@@ -378,6 +392,26 @@ class ContractTests(RecoTestCase):
         self.assertEqual(response.status_code, 200)
         hotel_ids = [item["hotel_id"] for item in response.json()["results"]]
         self.assertEqual(hotel_ids, [new_video.hotel_id, old_video.hotel_id])
+
+    def test_cold_start_injection_respects_exclude(self):
+        HotelVideo.objects.create(hotel=self.hotel, file="videos/old.mp4")
+        newest = Hotel.objects.create(
+            name="Newest Stay",
+            property_type="villa",
+            location=self.location,
+            owner=self.user,
+            status=Hotel.STATUS_PUBLISHED,
+        )
+        HotelVideo.objects.create(hotel=newest, file="videos/new.mp4")
+        HotelVideo.objects.filter(hotel=newest).update(
+            created_at=timezone.now() + timedelta(days=1)
+        )
+
+        response = APIClient().get(f"/api/reels?limit=3&exclude={newest.id}")
+        self.assertEqual(response.status_code, 200)
+        ids = [row["hotel_id"] for row in response.json()["results"]]
+        self.assertNotIn(newest.id, ids)
+        self.assertIn(self.hotel.id, ids)
 
     def test_similar_excludes_seed(self):
         other = Hotel.objects.create(
@@ -489,6 +523,16 @@ class ReelEngagementTests(RecoTestCase):
             ).status_code,
             404,
         )
+
+    def test_comment_payload_marks_own_comments(self):
+        self.client.force_authenticate(self.user)
+        created = self.client.post(
+            f"/api/reels/{self.hotel.id}/comments", {"text": "Mine"}, format="json"
+        )
+        self.assertEqual(created.status_code, 201)
+        path = f"/api/reels/{self.hotel.id}/comments"
+        self.assertTrue(self.client.get(path).json()["results"][0]["is_own"])
+        self.assertFalse(APIClient().get(path).json()["results"][0]["is_own"])
 
     def test_anonymous_cannot_like_or_comment(self):
         anon = APIClient()

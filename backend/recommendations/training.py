@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 COOC_MAX_PEERS_PER_ROW = 500
 
-SURFACES = ("home", "similar", "search", "feed", "other")
+SURFACES = ("home", "similar", "search", "feed", "detail", "saved", "other")
 ATTRIBUTION_WINDOW_DAYS = 7
 CTR_WINDOW_DAYS = 30
 

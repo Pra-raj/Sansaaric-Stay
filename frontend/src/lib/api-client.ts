@@ -257,6 +257,8 @@ export interface HotelSearchParams {
   maxPrice?: number;
   propertyType?: string;
   minRating?: number;
+  /** `recommended` uses the backend ranking path before pagination. */
+  sort?: string;
 }
 
 // All published hotels, fetched once and shared (home counts + search use the
@@ -297,6 +299,7 @@ export async function getHotels(params: HotelSearchParams = {}): Promise<Hotel[]
   if (params.maxPrice !== undefined) search.set("maxPrice", String(params.maxPrice));
   if (params.propertyType) search.set("propertyType", params.propertyType);
   if (params.minRating !== undefined) search.set("minRating", String(params.minRating));
+  if (params.sort) search.set("sort", params.sort);
   const qs = search.toString();
   const rows = qs
     ? await apiList<RawHotel>(`/hotels?${qs}&page_size=100`)
@@ -1118,26 +1121,12 @@ function normalizeReel(raw: RawReel): Reel | null {
   };
 }
 
-/** Reads reel pages until `maxItems` is reached or the API stops paging. */
-async function fetchReelRows(
-  pageSize: number,
-  maxPages: number,
-  maxItems: number,
-): Promise<RawReel[]> {
-  const all: RawReel[] = [];
-  for (let page = 1; page <= maxPages; page++) {
-    const data = await apiFetch<
-      RawReel[] | { results?: RawReel[]; next?: string | null }
-    >(`/reels?page_size=${pageSize}&page=${page}`);
-    if (Array.isArray(data)) {
-      all.push(...data);
-      break;
-    }
-    const rows = data.results ?? [];
-    all.push(...rows);
-    if (!data.next || rows.length === 0 || all.length >= maxItems) break;
-  }
-  return all;
+/** GET /api/reels is limit-based and unpaginated (see VIDEO-RECOMMENDATIONS-DESIGN). */
+async function fetchReelRows(limit: number): Promise<RawReel[]> {
+  const data = await apiFetch<RawReel[] | { results?: RawReel[] }>(
+    `/reels?limit=${Math.max(1, Math.min(50, limit))}`,
+  );
+  return Array.isArray(data) ? data : (data.results ?? []);
 }
 
 function normalizeReels(rows: RawReel[]): Reel[] {
@@ -1146,11 +1135,10 @@ function normalizeReels(rows: RawReel[]): Reel[] {
     .filter((reel): reel is Reel => reel !== null);
 }
 
-/** Guest video feed. Follows `next` pages (capped) until `limit` items. */
+/** Guest video feed. The backend clamps `limit` to 1–50. */
 export async function getReels(limit = 20): Promise<Reel[]> {
   try {
-    const pageSize = Math.max(1, Math.min(100, limit));
-    const rows = await fetchReelRows(pageSize, 10, limit);
+    const rows = await fetchReelRows(limit);
     return normalizeReels(rows).slice(0, limit);
   } catch (err) {
     if (
@@ -1163,10 +1151,10 @@ export async function getReels(limit = 20): Promise<Reel[]> {
   }
 }
 
-/** Every reel, for the admin overview (never only page 1). */
+/** Reels for the admin overview (backend caps a single request at 50). */
 async function getAllReels(): Promise<Reel[]> {
   try {
-    const rows = await fetchReelRows(100, 20, Number.MAX_SAFE_INTEGER);
+    const rows = await fetchReelRows(50);
     return normalizeReels(rows);
   } catch (err) {
     if (
@@ -1206,46 +1194,66 @@ function getOrCreateAnonKey(): string {
   return key;
 }
 
-/** Track any registered engagement event. Fire-and-forget; never breaks the UI. */
+interface PendingEvent {
+  id: string;
+  item_type: "hotel" | "reel";
+  item_id: string;
+  action: string;
+  context: Record<string, unknown>;
+}
+
+const pendingEvents: PendingEvent[] = [];
+const MAX_EVENT_BATCH = 50;
+const EVENT_FLUSH_MS = 1000;
+let eventFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleEventFlush(): void {
+  if (eventFlushTimer !== null) return;
+  eventFlushTimer = setTimeout(() => {
+    eventFlushTimer = null;
+    void flushEvents();
+  }, EVENT_FLUSH_MS);
+}
+
+async function flushEvents(): Promise<void> {
+  if (eventFlushTimer !== null) {
+    clearTimeout(eventFlushTimer);
+    eventFlushTimer = null;
+  }
+  const events = pendingEvents.splice(0, MAX_EVENT_BATCH);
+  if (events.length === 0) return;
+  try {
+    // Reuse apiFetch so an expired token is refreshed and the batch retried.
+    const headers: Record<string, string> = {};
+    if (!getAccessToken()) headers["X-Anon-Key"] = getOrCreateAnonKey();
+    // API_BASE_URL already ends in `/api`; `/api/events` would double it.
+    await apiFetch<void>("/events", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ events }),
+    });
+  } catch {
+    // Fire-and-forget: tracking must never break the UI.
+  }
+  if (pendingEvents.length > 0) scheduleEventFlush();
+}
+
+/** Queue one registered engagement event; batches of 50 flush after ~1s. */
 export async function trackEvent(
   itemType: "hotel" | "reel",
   itemId: string,
   action: string,
   context?: Record<string, unknown>,
 ): Promise<void> {
-  try {
-    const token = getAccessToken();
-    const anonKey = getOrCreateAnonKey();
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    } else {
-      headers["X-Anon-Key"] = anonKey;
-    }
-
-    // API_BASE_URL already ends in `/api`; appending `/api/events` would hit
-    // `/api/api/events` and silently lose every engagement event.
-    const response = await fetch(`${API_BASE_URL}/events`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        events: [{
-          id: newUuid(),
-          item_type: itemType,
-          item_id: itemId,
-          action,
-          context: context ?? {},
-        }],
-      }),
-    });
-    if (!response.ok && process.env.NODE_ENV !== "production") {
-      console.warn(`[recommendations] tracking failed with HTTP ${response.status}`);
-    }
-  } catch {
-    // Silently ignore tracking failures.
-  }
+  pendingEvents.push({
+    id: newUuid(),
+    item_type: itemType,
+    item_id: itemId,
+    action,
+    context: context ?? {},
+  });
+  if (pendingEvents.length >= MAX_EVENT_BATCH) void flushEvents();
+  else scheduleEventFlush();
 }
 
 /** Track a reel engagement event. */
@@ -1449,6 +1457,7 @@ interface RawReelComment {
   created_at?: string;
   author_name?: string;
   author_email?: string;
+  is_own?: boolean;
 }
 
 function normalizeReelComment(raw: RawReelComment): ReelComment {
@@ -1458,6 +1467,7 @@ function normalizeReelComment(raw: RawReelComment): ReelComment {
     createdAt: raw.created_at ?? "",
     authorName: raw.author_name ?? "Guest",
     ...(raw.author_email ? { authorEmail: raw.author_email } : {}),
+    ...(typeof raw.is_own === "boolean" ? { isOwn: raw.is_own } : {}),
   };
 }
 

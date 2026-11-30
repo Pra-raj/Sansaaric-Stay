@@ -86,7 +86,7 @@ export function SavedView() {
           ) : savedHotels.length > 0 ? (
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
               {savedHotels.map((hotel) => (
-                <RecommendationCard key={hotel.id} hotel={hotel} />
+                <RecommendationCard key={hotel.id} hotel={hotel} surface="saved" />
               ))}
             </div>
           ) : (

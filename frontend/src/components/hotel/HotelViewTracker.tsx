@@ -5,12 +5,13 @@ import { trackEvent } from "@/lib/api-client";
 
 /** Emits one `view` event when a stay page is actually rendered on the client. */
 export function HotelViewTracker({ hotelId }: { hotelId: string }) {
-  const sent = useRef(false);
+  const sentFor = useRef<string | null>(null);
 
   useEffect(() => {
-    if (sent.current) return;
-    sent.current = true;
-    void trackEvent("hotel", hotelId, "view", { source_surface: "hotel_detail" });
+    // Next may reuse this component across /hotels/[id] transitions.
+    if (sentFor.current === hotelId) return;
+    sentFor.current = hotelId;
+    void trackEvent("hotel", hotelId, "view", { source_surface: "detail" });
   }, [hotelId]);
 
   return null;

@@ -47,6 +47,7 @@ EVENT_DONE_WEIGHT = {"save": 0.6, "click": 0.3, "view": 0.1}  # impression stays
 # categorical/geo profile while leaving hotel signals untouched.
 REEL_EVENT_DONE_WEIGHT = {
     "view": 0.1,
+    "click": 0.2,
     "complete": 0.3,
     "like": 0.5,
     "save": 0.6,

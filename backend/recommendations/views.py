@@ -8,8 +8,10 @@ accepts anonymous batches (throttled per IP) and carries no PII by design.
 import hashlib
 import logging
 import uuid
+from datetime import timedelta
 
 from django.db.models import Count
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import status, serializers as drf_serializers
 from rest_framework.exceptions import ValidationError
@@ -26,7 +28,12 @@ from . import features as features_module
 from . import registry
 from . import serializers as reco_serializers
 from .models import ReelComment, ReelLike
-from .serializers import RecommendationResponseSerializer, serialize_results, serialize_reel_results
+from .serializers import (
+    ReelResponseSerializer,
+    RecommendationResponseSerializer,
+    serialize_results,
+    serialize_reel_results,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +67,29 @@ EventBatchRequest = inline_serializer(
             child=drf_serializers.DictField(),
             help_text="Up to 50 tracked events; each {id, item_type, item_id, action, context?}.",
         ),
+    },
+)
+
+ReelLikeResponse = inline_serializer(
+    name="ReelLikeResponse", fields={"likes": drf_serializers.IntegerField()}
+)
+ReelCommentPage = inline_serializer(
+    name="ReelCommentPage",
+    fields={
+        "count": drf_serializers.IntegerField(),
+        "next": drf_serializers.CharField(allow_null=True),
+        "previous": drf_serializers.CharField(allow_null=True),
+        "results": drf_serializers.ListField(child=drf_serializers.DictField()),
+    },
+)
+ReelCommentCreated = inline_serializer(
+    name="ReelCommentCreated",
+    fields={
+        "id": drf_serializers.CharField(),
+        "text": drf_serializers.CharField(),
+        "created_at": drf_serializers.CharField(),
+        "author_name": drf_serializers.CharField(),
+        "is_own": drf_serializers.BooleanField(),
     },
 )
 
@@ -97,17 +127,38 @@ def _validate_event(entry, index: int) -> dict:
         context = {}
     if not isinstance(context, dict):
         raise ValidationError({"context": f"Entry {index}: 'context' must be an object."})
-    query = context.get("query")
-    if isinstance(query, str) and len(query) > registry.MAX_CONTEXT_SEARCH_TEXT:
-        context["query"] = query[: registry.MAX_CONTEXT_SEARCH_TEXT]
+    # Only the fields the ranker/attribution actually reads are stored. Free-form
+    # client context would otherwise put arbitrary text (possibly PII) in the
+    # event stream despite the no-PII contract.
+    allowed = {"source_surface", "surface", "query", "seconds", "position"}
+    clean_context = {}
+    for key, value in context.items():
+        if key not in allowed:
+            continue
+        if isinstance(value, str):
+            clean_context[key] = value[: registry.MAX_CONTEXT_SEARCH_TEXT]
+        elif isinstance(value, (int, float, bool)):
+            clean_context[key] = value
+
+    ts = entry.get("ts")
+    if ts is not None:
+        try:
+            parsed = timezone.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = timezone.make_aware(parsed)
+            now = timezone.now()
+            if parsed < now - timedelta(days=90) or parsed > now + timedelta(minutes=5):
+                ts = None
+        except (TypeError, ValueError):
+            ts = None
 
     return {
         "id": event_id,
         "item_type": item_type,
         "item_id": str(item_id),
         "action": action,
-        "context": context,
-        "ts": entry.get("ts"),
+        "context": clean_context,
+        "ts": ts,
     }
 
 
@@ -218,7 +269,7 @@ class ReelRecommendationListView(APIView):
         summary="Personalized reel feed, or popularity-ranked for anonymous callers.",
         parameters=[LIMIT_PARAMETER, EXCLUDE_PARAMETER, *WINDOW_PARAMETERS],
         responses={
-            200: RecommendationResponseSerializer,
+            200: ReelResponseSerializer,
             400: FIELD_ERRORS,
         },
     )
@@ -248,6 +299,9 @@ class ReelRecommendationListView(APIView):
             payload = {
                 "strategy": engines.strategy_for(profile),
                 "cold_start": engines.is_cold_start(profile),
+                "count": 0,
+                "next": None,
+                "previous": None,
                 "results": [],
             }
             engines.cache_set(key, payload)
@@ -262,6 +316,7 @@ class ReelRecommendationListView(APIView):
             scored = _inject_newest_first(
                 scored, features,
                 injection_rate=cfg.get("REEL_NEWEST_INJECTION_RATE", 0.15),
+                exclude=params.exclude,
             )
 
         # Rollback knob from the design doc: 0.0 serves every caller the old
@@ -304,6 +359,11 @@ class ReelRecommendationListView(APIView):
             request=request,
             liked_ids=liked_ids,
         )
+        # The endpoint is limit-based (no page cursor); expose the total so
+        # clients can report coverage without guessing from `results`.
+        payload["count"] = len(features)
+        payload["next"] = None
+        payload["previous"] = None
         engines.cache_set(key, payload)
         logger.info(
             "reels user=%s strategy=%s cold_start=%s returned=%d",
@@ -357,24 +417,29 @@ def _newest_first(scored, features):
     return sorted(scored, key=lambda item: order.get(item.reel_id, len(order)))
 
 
-def _inject_newest_first(scored, features, injection_rate=0.15):
+def _inject_newest_first(scored, features, injection_rate=0.15, exclude=None):
     """Interleave newest-first reels into scored results for cold-start users.
 
     Replaces the lowest-scored results with reels ordered by ``created_at`` desc,
-    ensuring new content gets exposure even when the user has no history.
+    ensuring new content gets exposure even when the user has no history. Caller
+    exclusions are respected, and a short candidate list never replaces every
+    scored result.
     """
     if injection_rate <= 0 or not scored:
         return scored
 
+    exclude = exclude or set()
     newest_first = sorted(
         features.items(),
         key=lambda item: item[1].created_at or "",
         reverse=True,
     )
     scored_ids = {item.reel_id for item in scored}
-    inject_candidates = [rid for rid, _ in newest_first if rid not in scored_ids]
+    inject_candidates = [
+        rid for rid, _ in newest_first if rid not in scored_ids and rid not in exclude
+    ]
 
-    num_to_inject = max(1, int(len(scored) * injection_rate))
+    num_to_inject = min(len(inject_candidates), max(1, int(len(scored) * injection_rate)))
     inject_ids = inject_candidates[:num_to_inject]
 
     result = list(scored)
@@ -443,7 +508,7 @@ class EventCreateView(APIView):
 # --- reel engagement ---------------------------------------------------------
 
 
-def _comment_payload(comment, include_email: bool = False) -> dict:
+def _comment_payload(comment, include_email: bool = False, request=None) -> dict:
     user = comment.user
     payload = {
         "id": str(comment.id),
@@ -453,6 +518,12 @@ def _comment_payload(comment, include_email: bool = False) -> dict:
     }
     if include_email:
         payload["author_email"] = user.email
+    viewer = getattr(request, "user", None)
+    payload["is_own"] = bool(
+        viewer is not None
+        and getattr(viewer, "is_authenticated", False)
+        and viewer.pk == comment.user_id
+    )
     return payload
 
 
@@ -479,7 +550,7 @@ def _paginate_comments(request, queryset, include_email: bool = False) -> dict:
         "count": total,
         "next": _page_link(request, page + 1, page_size) if start + page_size < total else None,
         "previous": _page_link(request, page - 1, page_size) if page > 1 else None,
-        "results": [_comment_payload(row, include_email) for row in rows],
+        "results": [_comment_payload(row, include_email, request) for row in rows],
     }
 
 
@@ -487,10 +558,16 @@ class ReelLikeView(APIView):
     """POST/DELETE a like on a reel (identified by its hotel id)."""
 
     permission_classes = [IsAuthenticated]
+    serializer_class = ReelLikeResponse  # schema only; the view builds its own payload
 
     def _reel(self, request, reel_id):
         return visible_hotel_or_404(reel_id, request.user)
 
+    @extend_schema(
+        operation_id="reel_like",
+        tags=["Reels"],
+        responses={200: ReelLikeResponse},
+    )
     def post(self, request, reel_id):
         hotel = self._reel(request, reel_id)
         ReelLike.objects.get_or_create(user=request.user, hotel=hotel)
@@ -498,6 +575,11 @@ class ReelLikeView(APIView):
         likes = ReelLike.objects.filter(hotel=hotel).count()
         return Response({"likes": likes})
 
+    @extend_schema(
+        operation_id="reel_unlike",
+        tags=["Reels"],
+        responses={200: ReelLikeResponse},
+    )
     def delete(self, request, reel_id):
         hotel = self._reel(request, reel_id)
         ReelLike.objects.filter(user=request.user, hotel=hotel).delete()
@@ -509,11 +591,26 @@ class ReelLikeView(APIView):
 class ReelCommentListView(APIView):
     """List comments newest-first, or post a new one (authenticated)."""
 
+    @extend_schema(
+        operation_id="reel_comments_list",
+        tags=["Reels"],
+        responses={200: ReelCommentPage},
+    )
     def get(self, request, reel_id):
         hotel = visible_hotel_or_404(reel_id, request.user)
         queryset = ReelComment.objects.filter(hotel=hotel).select_related("user")
         return Response(_paginate_comments(request, queryset))
 
+    @extend_schema(
+        operation_id="reel_comment_create",
+        tags=["Reels"],
+        auth=[{"SupabaseJWT": []}],
+        request=inline_serializer(
+            name="ReelCommentCreate",
+            fields={"text": drf_serializers.CharField(max_length=300)},
+        ),
+        responses={201: ReelCommentCreated},
+    )
     def post(self, request, reel_id):
         if not request.user.is_authenticated:
             return Response(
@@ -534,6 +631,12 @@ class ReelCommentDetailView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        operation_id="reel_comment_delete",
+        tags=["Reels"],
+        auth=[{"SupabaseJWT": []}],
+        responses={204: None},
+    )
     def delete(self, request, reel_id, comment_id):
         visible_hotel_or_404(reel_id, request.user)
         deleted, _ = ReelComment.objects.filter(
@@ -550,6 +653,11 @@ class AdminReelCommentListView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        operation_id="admin_reel_comments_list",
+        tags=["Admin"],
+        responses={200: ReelCommentPage},
+    )
     def get(self, request, reel_id):
         if not request.user.is_staff:
             return Response(status=status.HTTP_403_FORBIDDEN)
@@ -563,6 +671,11 @@ class AdminReelCommentDetailView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        operation_id="admin_reel_comment_delete",
+        tags=["Admin"],
+        responses={204: None},
+    )
     def delete(self, request, reel_id, comment_id):
         if not request.user.is_staff:
             return Response(status=status.HTTP_403_FORBIDDEN)

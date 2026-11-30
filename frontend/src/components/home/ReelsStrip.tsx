@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Film, Play } from "lucide-react";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Reveal, RevealList } from "@/components/ui/Reveal";
-import { getReels } from "@/lib/api-client";
+import { getReels, trackReelEvent } from "@/lib/api-client";
 import type { Reel } from "@/types";
 
 /** Hover playback is a desktop nicety; reduced-motion users keep the poster. */
@@ -35,11 +35,20 @@ function ReelTile({ reel }: { reel: Reel }) {
   const [hovered, setHovered] = useState(false);
   const reducedMotion = usePrefersReducedMotion();
   const showVideo = hovered && !reducedMotion;
+  const reelId = reel.hotelId || reel.id;
+  const impressed = useRef(false);
+
+  useEffect(() => {
+    if (impressed.current) return;
+    impressed.current = true;
+    trackReelEvent(reelId, "impression", { surface: "home" });
+  }, [reelId]);
 
   return (
     <Link
       href="/reels"
       aria-label={`Watch reels${reel.hotelName ? ` — ${reel.hotelName}` : ""}`}
+      onClick={() => trackReelEvent(reelId, "click", { surface: "home" })}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}

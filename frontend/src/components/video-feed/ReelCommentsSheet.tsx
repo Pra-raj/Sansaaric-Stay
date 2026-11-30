@@ -170,6 +170,10 @@ export function ReelCommentsSheet({
         (current ?? []).map((comment) => (comment.id === tempId ? saved : comment)),
       );
       setOwnIds((current) => new Set(current).add(saved.id));
+      // Newest-first ordering shifted: re-fetch from page 1 so "Load more"
+      // offsets cannot skip or duplicate comments.
+      setPage(1);
+      setReloadKey((key) => key + 1);
       onCountDelta(1);
     } catch (err) {
       // Roll back the optimistic comment and give the text back.
@@ -200,6 +204,8 @@ export function ReelCommentsSheet({
           next.delete(commentId);
           return next;
         });
+        setPage(1);
+        setReloadKey((key) => key + 1);
       }, 200);
       onCountDelta(-1);
     } catch (err) {
@@ -274,7 +280,7 @@ export function ReelCommentsSheet({
               )}
               <ul className="divide-y divide-border/20">
                 {comments.map((comment) => {
-                  const own = ownIds.has(comment.id);
+                  const own = Boolean(comment.isOwn) || ownIds.has(comment.id);
                   const confirming = confirmId === comment.id;
                   const busy = busyId === comment.id;
                   const fading = fadingIds.has(comment.id);

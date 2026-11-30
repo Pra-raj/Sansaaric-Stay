@@ -3,6 +3,7 @@ services:
     build: ./backend
     command: >
       sh -c "python manage.py migrate &&
+             python manage.py createcachetable &&
              python manage.py runserver 0.0.0.0:8000"
     volumes:
       - ./backend:/app
@@ -33,7 +34,21 @@ services:
       - ./backend/.env
     depends_on:
       backend:
-        condition: service_started
+        condition: service_healthy
+
+  # Document ingestion and recommendations are separate workers. The reco
+  # worker does not drain a buffer any more: events go straight to Postgres.
+  # It only runs the nightly ranking rebuild.
+  reco-worker:
+    build: ./backend
+    command: sh -c "python manage.py reco_worker"
+    volumes:
+      - ./backend:/app
+    env_file:
+      - ./backend/.env
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build:

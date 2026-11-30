@@ -1,114 +1,69 @@
-"""Event ingestion: validation, throttling, and the durable path.
+"""Event ingestion: validation, throttling, and durable storage.
 
 Flow (POST /api/events):
 
 1. The view validates the batch through ``registry.validate`` (trust boundary).
-2. :func:`record` pushes the payload into a Redis list buffer — one RPUSH per
-   batch, zero database sessions per event (the Supabase pooler allows 15).
-3. The worker drains the buffer into ``TrackingEvent`` (training.py).
+2. :func:`record` inserts the rows directly into ``TrackingEvent`` — the
+   client-provided UUID is the primary key, so retries collapse harmlessly.
+3. The reco worker only rebuilds ranking aggregates; there is no buffer to
+   drain any more.
 
-When Redis is unreachable, ``record`` inserts into Postgres directly so client
-data is never dropped at the trust boundary; a slow POST beats a lost event.
+Rate-limit counters live in Django's shared cache and fail open if it is down.
 """
-import json
 import logging
-import os
-import threading
+
+from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
-_REDIS_URL_KEY = "REDIS_URL"
-
-_lock = threading.Lock()
-_client = None
-_redis_wheel_ok = True
-
-
-def settings_redis_url() -> str:
-    from django.conf import settings
-
-    return getattr(settings, "RECO", {}).get(_REDIS_URL_KEY, "") or os.getenv(
-        _REDIS_URL_KEY, ""
-    )
-
-
-def get_redis():
-    """A shared synchronous Redis client, or **None**: callers must handle it.
-
-    The client is built with tiny timeouts and an eager PING so a dead Redis
-    degrades quickly instead of stalling a request thread.
-    """
-    global _client, _redis_wheel_ok
-    if not _redis_wheel_ok:
-        return None
-    with _lock:
-        if _client is not None:
-            return _client
-        url = settings_redis_url()
-        if not url:
-            return None
-        try:
-            import redis  # redis-py
-        except ImportError:  # pragma: no cover - redis is a pinned dependency
-            _redis_wheel_ok = False
-            logger.warning("redis package not installed; events go straight to Postgres")
-            return None
-        try:
-            client = redis.Redis.from_url(
-                url,
-                socket_connect_timeout=1.0,
-                socket_timeout=0.5,
-                decode_responses=True,
-                health_check_interval=30,
-            )
-            client.ping()
-        except Exception as exc:  # noqa: BLE001 — any Redis outage degrades the path
-            logger.warning("Redis unavailable (%s); events go straight to Postgres", exc)
-            return None
-        _client = client
-        return _client
-
 
 def settings_reco() -> dict:
-    """Small reader for events-only settings (throttle limits, batch cap)."""
-    return {
+    """Events-only settings, backed by ``settings.RECOMMENDATIONS``.
+
+    The values are also present in ``engines.DEFAULTS`` so an environment that
+    does not customise them keeps the documented limits.
+    """
+    from django.conf import settings
+
+    configured = getattr(settings, "RECOMMENDATIONS", {}) or {}
+    settings_map = {
         "THROTTLE_AUTHED_PER_MIN": 600,
         "THROTTLE_ANON_PER_MIN": 60,
         "MAX_BATCH": 50,
-        "REDIS_URL": settings_redis_url(),
     }
+    for key, default in settings_map.items():
+        try:
+            settings_map[key] = int(configured.get(key, default))
+        except (TypeError, ValueError):
+            settings_map[key] = default
+    return settings_map
 
 
 def build_rows(batch, user_id, anon_key):
-    """Turn a validated batch into plain dicts (the Redis wire format)."""
+    """Turn a validated batch into plain dicts (the storage wire format)."""
     from django.utils import timezone
 
     now = timezone.now()
-    rows = []
-    for event in batch:
-        rows.append(
-            {
-                "id": event["id"],
-                "user_id": user_id,
-                "anon_key": anon_key,
-                "item_type": event["item_type"],
-                "item_id": event["item_id"],
-                "action": event["action"],
-                "context": event.get("context"),
-                "ts": (event["ts"] or now).isoformat(),
-            }
-        )
-    return rows
+    return [
+        {
+            "id": event["id"],
+            "user_id": user_id,
+            "anon_key": anon_key,
+            "item_type": event["item_type"],
+            "item_id": event["item_id"],
+            "action": event["action"],
+            "context": event.get("context"),
+            "ts": (event["ts"] or now).isoformat(),
+        }
+        for event in batch
+    ]
 
 
-_BUFFER_KEY = "reco:events:buffer"
-_FROM_REDIS = "redis"
 _FROM_PG = "postgres"
 
 
 def _parse_ts(raw):
-    """Client/drain ISO timestamps; anything unparseable becomes "now".
-    """
+    """Client-supplied ISO timestamps; anything unparseable becomes "now"."""
     from django.utils import timezone
 
     if isinstance(raw, timezone.datetime):
@@ -119,31 +74,12 @@ def _parse_ts(raw):
         return timezone.now()
 
 
-def _push(buffer_client, rows):
-    payload = b"".join(
-        (json.dumps(row, separators=(",", ":"), default=str) + "\n").encode("utf-8")
-        for row in rows
-    )
-    buffer_client.rpush(_BUFFER_KEY, payload.decode("utf-8"))
-
-
 def record(rows) -> str:
-    """Buffer ``rows`` (as produced by :func:`build_rows`) durably.
-
-    Returns the path taken — ``"redis"`` on the fast path or ``"postgres"`` on
-    the fallback — so the views can log it and the worker can be monitored.
-    """
-    client = get_redis()
-    if client is not None:
-        try:
-            _push(client, rows)
-            return _FROM_REDIS
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Redis write failed (%s); inserting directly", exc)
-
+    """Persist ``rows`` (as produced by :func:`build_rows`) in Postgres."""
     if rows:
-        from .models import TrackingEvent
         from django.contrib.auth import get_user_model
+
+        from .models import TrackingEvent
 
         User = get_user_model()
         user_ids = {row["user_id"] for row in rows if row["user_id"]}
@@ -164,7 +100,9 @@ def record(rows) -> str:
             for row in rows
         ]
         objects.sort(key=lambda obj: obj.created_at)
-        TrackingEvent.objects.bulk_create(objects, batch_size=500, ignore_conflicts=True)
+        TrackingEvent.objects.bulk_create(
+            objects, batch_size=500, ignore_conflicts=True
+        )
     return _FROM_PG
 
 
@@ -174,26 +112,28 @@ def record(rows) -> str:
 def throttle_allow(request) -> bool:
     """Two buckets — known user and anonymous IP (design §3.2).
 
-    On a Redis error tracking is *allowed*: losing the rate limit momentarily
-    beats dropping events.
+    A cache outage allows tracking: losing the rate limit momentarily beats
+    dropping events.
     """
-    client = get_redis()
-    if client is None:
-        return True
     user = getattr(request, "user", None)
     cfg = settings_reco()
     if getattr(user, "is_authenticated", False):
         key, limit = f"reco:rl:u:{user.pk}", cfg["THROTTLE_AUTHED_PER_MIN"]
     else:
-        ip = _client_ip(request)
-        key, limit = f"reco:rl:ip:{ip}", cfg["THROTTLE_ANON_PER_MIN"]
+        key, limit = f"reco:rl:ip:{_client_ip(request)}", cfg["THROTTLE_ANON_PER_MIN"]
     try:
-        pipe = client.pipeline()
-        pipe.incr(key)
-        pipe.expire(key, 60)
-        count, _ = pipe.execute()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("throttle check degraded (Redis %s); allowing", exc)
+        # Only the first hit sets the 60 s TTL. Re-setting it on every hit
+        # would keep an active bucket alive forever.
+        if cache.add(key, 1, 60):
+            count = 1
+        else:
+            try:
+                count = cache.incr(key)
+            except (ValueError, TypeError):
+                count = int(cache.get(key, 0) or 0) + 1
+                cache.set(key, count, 60)
+    except Exception as exc:  # noqa: BLE001 — rate limiting is best-effort
+        logger.warning("throttle check degraded (cache %s); allowing", exc)
         return True
     return count <= limit
 
@@ -205,7 +145,7 @@ def throttle_error():
 
 
 def _client_ip(request):
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # X-Forwarded-For is client-controlled; keying on it lets any caller start
+    # a fresh anonymous bucket. Behind a trusted proxy, configure the proxy to
+    # set REMOTE_ADDR instead.
     return request.META.get("REMOTE_ADDR", "")

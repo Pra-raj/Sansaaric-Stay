@@ -6,6 +6,7 @@ Cohere rerank -> Groq answer with numbered sources -> (answer, citations).
 
 import logging
 import os
+import re
 import threading
 import time
 from collections import defaultdict
@@ -199,6 +200,92 @@ _SERIALIZED_MESSAGE_MARKERS = (
 def is_serialized_message(text):
     low = (text or "").lower()
     return any(marker in low for marker in _SERIALIZED_MESSAGE_MARKERS)
+
+
+# ---- Grounding validation ---------------------------------------------------
+
+_MONEY_TOKEN_RE = re.compile(
+    r"(?:USD|NPR|Rs\.?|\$)\s?\d[\d,]*(?:\.\d{1,2})?"
+    r"|\b\d[\d,]*(?:\.\d{1,2})?\s?(?:USD|NPR|Rs\.?|\$)\b"
+    r"|\b\d[\d,]*(?:\.\d{1,2})?\s?(?:per\s+night|/night|nightly)\b"
+)
+_NUMBER_STRIP_RE = re.compile(r'[\s,"\'$]')
+
+GROUNDING_REMINDER = (
+    "\n\nSTRICT GROUNDING RULE: Only state facts explicitly present in the CONTEXT above. "
+    "Do not invent property names, rates, availability, or any other details. "
+    "If the context does not contain the answer, say so directly."
+)
+
+
+def _money_toks(answer):
+    return _MONEY_TOKEN_RE.findall(answer or "")
+
+
+def _property_name_pattern(name):
+    return re.compile(
+        r"(?<![A-Za-z0-9])" + re.escape(str(name)) + r"(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+_PROPERTY_SUFFIX_RE = re.compile(
+    r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+"
+    r"(?:Lodge|Resort|Hotel|Homestay|Villa|Guesthouse|Hostel|"
+    r"Apartment|Cottage|Retreat|Haven|House|Inn))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_property_names(text):
+    """Extract capitalized phrases that look like property names (end in a
+    property-type suffix such as Lodge, Resort, Hotel, etc.)."""
+    names = set()
+    for match in _PROPERTY_SUFFIX_RE.finditer(text or ""):
+        names.add(match.group(1))
+    return names
+
+
+def _ungrounded_rag_answer(answer, context_text):
+    """True when the answer makes claims not anchored in the retrieved context.
+
+    Checks that every money/price token and every property name mentioned in
+    the answer also appears in the context, and that inventory/availability
+    claims are supported by context language.
+    """
+    anchor = _NUMBER_STRIP_RE.sub("", context_text or "")
+
+    # Money tokens must appear in context.
+    for token in _money_toks(answer):
+        number = re.sub(r"[^\d.]", "", token)
+        if number and number not in anchor:
+            return True
+
+    # Property names mentioned in the answer must appear in context.
+    answer_names = _extract_property_names(answer)
+    if answer_names:
+        if not any(
+            _property_name_pattern(name).search(context_text or "")
+            for name in answer_names
+        ):
+            return True
+
+    # Inventory/availability claims need context support.
+    low = (answer or "").lower()
+    if re.search(
+        r"\b(?:available|unavailable|sold\s+out|vacanc(?:y|ies)|units?\s+left|"
+        r"per\s+night|/night|nightly|sleeps?\s+\d)\b",
+        low,
+    ):
+        context_low = (context_text or "").lower()
+        if not re.search(
+            r"\b(?:available|unavailable|sold\s+out|vacanc(?:y|ies)|units?\s+left|"
+            r"per\s+night|/night|nightly|sleeps?\s+\d)\b",
+            context_low,
+        ):
+            return True
+
+    return False
 
 
 def guard_answer(answer):
@@ -586,7 +673,7 @@ def retrieve(question, history):
     return search_query, docs
 
 
-def generate_answer(question, context):
+def generate_answer(question, context, docs=None):
     prompt = ANSWER_PROMPT.format(question=question, context=context)
     try:
         answer = get_model_pool().invoke_text(
@@ -596,7 +683,35 @@ def generate_answer(question, context):
             ],
             max_tokens=MAX_TOKENS_ANSWER,
         )
-        return guard_answer(answer or GEN_UNAVAILABLE)
+        answer = guard_answer(answer or GEN_UNAVAILABLE)
+
+        # Grounding validation: ensure claims are anchored in retrieved context.
+        if docs and not is_no_answer(answer):
+            context_text = "\n".join(doc.page_content or "" for doc in docs)
+            if _ungrounded_rag_answer(answer, context_text):
+                # Regen once with a stronger grounding reminder.
+                grounding_context = context + GROUNDING_REMINDER
+                grounding_prompt = ANSWER_PROMPT.format(
+                    question=question, context=grounding_context
+                )
+                regen = get_model_pool().invoke_text(
+                    [
+                        SystemMessage(content=SANSAARIC_SYSTEM_MESSAGE),
+                        HumanMessage(content=grounding_prompt),
+                    ],
+                    max_tokens=MAX_TOKENS_ANSWER,
+                )
+                regen = guard_answer(regen or GEN_UNAVAILABLE)
+                if regen and not is_no_answer(regen):
+                    if not _ungrounded_rag_answer(regen, context_text):
+                        answer = regen
+                    else:
+                        # Still ungrounded after regen — fall back to no-info.
+                        answer = NO_INFO_MESSAGE
+                elif is_no_answer(regen):
+                    answer = regen
+
+        return answer
     except Exception:
         return GEN_ERROR
 
@@ -662,7 +777,7 @@ def answer_question(question, history):
         return NO_DOCUMENTS_MESSAGE, []
 
     _, docs = retrieve(question, history)
-    answer = generate_answer(question, build_context(docs))
+    answer = generate_answer(question, build_context(docs), docs=docs)
 
     if is_no_answer(answer):
         citations = []

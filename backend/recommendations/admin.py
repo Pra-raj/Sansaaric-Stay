@@ -5,7 +5,6 @@ is browsable read-only for debugging.
 """
 from django.contrib import admin
 
-from .engines import clear_result_cache
 from .models import ItemOverride, MetricSnapshot, TrackingEvent
 
 
@@ -22,11 +21,8 @@ class ItemOverrideAdmin(admin.ModelAdmin):
         obj.modifier = max(-1.0, min(1.0, float(obj.modifier or 0.0)))
         super().save_model(request, obj, form, change)
 
-    def save_related(self, request, form, formsets, change):
-        super().save_related(request, form, formsets, change)
-        # Overrides are mirrored into Redis; the result cache must not serve
-        # stale rankings against a changed modifier.
-        clear_result_cache()
+    # The Redis mirror and result-cache invalidation are handled by signals so
+    # ORM writes outside admin behave identically.
 
 
 @admin.register(MetricSnapshot)

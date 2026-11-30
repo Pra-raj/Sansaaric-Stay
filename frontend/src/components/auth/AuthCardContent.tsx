@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import PasswordInput from "@/components/ui/PasswordInput";
@@ -36,6 +37,8 @@ const RESEND_COOLDOWN_SECONDS = 60;
 export function AuthCardContent() {
   const { panel, switchPanel, close } = useAuthModal();
   const { login, signup, verifySignup, resendSignupCode } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
   const cardRef = useRef<HTMLDivElement>(null);
   const loginRef = useRef<HTMLDivElement>(null);
   const signupRef = useRef<HTMLDivElement>(null);
@@ -124,8 +127,15 @@ export function AuthCardContent() {
     setLoginError("");
     setLoginPending(true);
     try {
-      await login(loginEmail, loginPassword);
-      close();
+      const fresh = await login(loginEmail, loginPassword);
+      // An admin who logs in from the home page lands in the admin panel. Other
+      // pages (deep links such as /hotels/12) keep their place.
+      if (fresh.role === "admin" && pathname === "/") {
+        close();
+        router.push("/admin");
+      } else {
+        close();
+      }
     } catch (err) {
       // Correct password but the signup code was never confirmed: take the
       // user straight to the code panel instead of a dead end.
@@ -295,7 +305,8 @@ export function AuthCardContent() {
           <div className="mt-5 space-y-2.5">
             <SocialButton
               icon={<GoogleIcon className="h-4 w-4" />}
-              label="Continue with Google"
+              label="Google sign-in coming soon"
+              disabled
             />
           </div>
           <Divider />
@@ -321,11 +332,7 @@ export function AuthCardContent() {
             {loginError && (
               <p className="text-xs font-medium text-red-600">{loginError}</p>
             )}
-            <div className="flex items-center justify-between text-xs text-ink-soft">
-              <label className="flex items-center gap-1.5">
-                <input type="checkbox" className="h-3.5 w-3.5" /> Keep me signed
-                in
-              </label>
+            <div className="flex items-center justify-end text-xs text-ink-soft">
               <button
                 type="button"
                 onClick={() => {
@@ -374,7 +381,8 @@ export function AuthCardContent() {
           <div className="mt-5 space-y-2.5">
             <SocialButton
               icon={<GoogleIcon className="h-4 w-4" />}
-              label="Continue with Google"
+              label="Google sign-in coming soon"
+              disabled
             />
           </div>
           <Divider />
@@ -576,14 +584,17 @@ export default AuthCardContent;
 function SocialButton({
   icon,
   label,
+  disabled = false,
 }: {
   icon: React.ReactNode;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
-      className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-border bg-surface py-2.5 text-sm font-semibold text-ink shadow-sm transition-colors hover:border-brand-500/40 hover:bg-bg"
+      disabled={disabled}
+      className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-border bg-surface py-2.5 text-sm font-semibold text-ink shadow-sm transition-colors hover:border-brand-500/40 hover:bg-bg disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border disabled:hover:bg-surface"
     >
       {icon}
       {label}

@@ -51,12 +51,16 @@ class ReelSerializer(serializers.ModelSerializer):
     poster_url = serializers.SerializerMethodField()
     caption = serializers.CharField(source="video.caption", read_only=True)
     min_price = serializers.FloatField(read_only=True, allow_null=True)
+    likes_count = serializers.SerializerMethodField()
+    comments_count = serializers.SerializerMethodField()
+    liked_by_me = serializers.SerializerMethodField()
 
     class Meta:
         model = Hotel
         fields = [
             "id", "hotel_id", "hotel_name", "location", "video_url",
-            "poster_url", "caption", "min_price",
+            "poster_url", "caption", "min_price", "likes_count",
+            "comments_count", "liked_by_me",
         ]
         read_only_fields = fields
 
@@ -70,6 +74,24 @@ class ReelSerializer(serializers.ModelSerializer):
 
     def get_poster_url(self, hotel):
         return public_url(hotel.video.poster)
+
+    def get_likes_count(self, hotel):
+        value = getattr(hotel, "likes_count", None)
+        return hotel.reel_likes.count() if value is None else value
+
+    def get_comments_count(self, hotel):
+        value = getattr(hotel, "comments_count", None)
+        return hotel.reel_comments.count() if value is None else value
+
+    def get_liked_by_me(self, hotel):
+        liked_ids = self.context.get("liked_ids")
+        if liked_ids is not None:
+            return hotel.id in liked_ids
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or not user.is_authenticated:
+            return False
+        return hotel.reel_likes.filter(user=user).exists()
 
 
 class PhotoUploadSerializer(serializers.Serializer):

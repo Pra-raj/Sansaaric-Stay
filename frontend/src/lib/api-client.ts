@@ -2,11 +2,13 @@ import { getAccessToken, refreshAccessToken, clearSession } from "./auth";
 import { API_BASE_URL } from "./api-base";
 import { matchesLocation } from "./hotel-filter";
 import { LIMITS, isSafeId, sanitizeFileName } from "./admin-security";
+import { propertyTypeLabel } from "@/types";
 import type {
   ActivityEntry,
   AdminBooking,
   AdminHotel,
   AdminHotelInput,
+  AdminReelRow,
   Booking,
   Destination,
   Hotel,
@@ -18,6 +20,7 @@ import type {
   InboxThread,
   Review,
   Reel,
+  ReelComment,
   RevenueSummary,
   TrainingChunk,
   TrainingDocument,
@@ -110,6 +113,28 @@ async function apiList<T>(path: string): Promise<T[]> {
   return Array.isArray(data) ? data : data.results ?? [];
 }
 
+/**
+ * Walks every page (100 per page) until the API says there is no next page.
+ * The page cap is a safety net against a broken `next` value.
+ */
+async function apiListAll<T>(path: string, maxPages = 10): Promise<T[]> {
+  const all: T[] = [];
+  const separator = path.includes("?") ? "&" : "?";
+  for (let page = 1; page <= maxPages; page++) {
+    const data = await apiFetch<
+      T[] | { results?: T[]; next?: string | null }
+    >(`${path}${separator}page_size=100&page=${page}`);
+    if (Array.isArray(data)) {
+      all.push(...data);
+      break;
+    }
+    const rows = data.results ?? [];
+    all.push(...rows);
+    if (!data.next || rows.length === 0) break;
+  }
+  return all;
+}
+
 // ---------------------------------------------------------------------------
 // Backend → UI normalizers (same pattern as normalizeInbox/normalizeDocument)
 // ---------------------------------------------------------------------------
@@ -121,12 +146,9 @@ interface RawHotel {
   property_type?: string;
   location?: { name?: string; region?: string } | null;
   description?: string;
+  amenities?: string[] | null;
   avg_rating?: number | string;
   min_price?: number | string | null;
-}
-
-function titleCase(value: string): string {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 function normalizeHotel(raw: RawHotel): Hotel {
@@ -135,11 +157,13 @@ function normalizeHotel(raw: RawHotel): Hotel {
     id: String(raw.id),
     name: raw.name ?? "",
     location: [loc?.name, loc?.region].filter(Boolean).join(", "),
-    propertyType: titleCase(raw.property_type ?? "hotel"),
+    propertyType: propertyTypeLabel(raw.property_type),
     rating: Number(raw.avg_rating ?? 0),
     startingPrice: Number(raw.min_price ?? 0),
     tags: [],
-    amenities: [],
+    amenities: Array.isArray(raw.amenities)
+      ? raw.amenities.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+      : [],
     description: raw.description ?? "",
   };
 }
@@ -280,6 +304,16 @@ export async function getHotels(params: HotelSearchParams = {}): Promise<Hotel[]
   return rows.map(normalizeHotel);
 }
 
+/** Names for the admin hotel form's location select (GET /api/locations). */
+export async function getLocations(): Promise<string[]> {
+  const rows = await apiListAll<{ id?: string | number; name?: string }>(
+    "/locations",
+  );
+  return rows
+    .map((row) => (typeof row.name === "string" ? row.name.trim() : ""))
+    .filter((name): name is string => name !== "");
+}
+
 export async function getHotelById(id: string): Promise<Hotel | null> {
   try {
     return await apiFetch<RawHotel>(`/hotels/${id}`).then(normalizeHotel);
@@ -330,7 +364,7 @@ export async function getRecommendations(limit = 8): Promise<Hotel[]> {
 }
 
 export async function getMyBookings(): Promise<Booking[]> {
-  const rows = await apiList<RawBooking>("/bookings");
+  const rows = await apiListAll<RawBooking>("/bookings");
   return rows.map(normalizeBooking);
 }
 
@@ -340,10 +374,17 @@ export async function cancelBooking(id: string): Promise<void> {
   await apiFetch<void>(`/bookings/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-/** Reviews written by the logged-in customer. */
+/** Reviews written by the logged-in customer (every page). */
 export async function getMyReviews(): Promise<MyReview[]> {
-  const rows = await apiList<RawMyReview>("/reviews?page_size=100");
+  const rows = await apiListAll<RawMyReview>("/reviews");
   return rows.map(normalizeMyReview);
+}
+
+/** Deletes the logged-in guest's own review (backend: DELETE /api/reviews/{id}, 204). */
+export async function deleteMyReview(id: string): Promise<void> {
+  if (!isSafeId(id)) throw new Error("Invalid review id");
+  await apiFetch<void>(`/reviews/${encodeURIComponent(id)}`, { method: "DELETE" });
+  clearHotelsCache(); // the hotel's average rating just changed
 }
 
 /** Leave a review for a finished stay (backend: POST /api/reviews). */
@@ -384,31 +425,88 @@ export async function getDestinations(limit = 4): Promise<Destination[]> {
 
 export interface Room {
   id: string;
+  hotelId: string;
   name: string;
+  basePrice: number;
+  /** Alias for basePrice; kept for booking-flow compatibility. */
   price: number;
   maxGuests: number;
+  totalUnits: number;
 }
 
 interface RawRoom {
-  id: string;
+  id: string | number;
+  hotel_id?: string | number;
   name: string;
   base_price: number | string;
-  max_guests: number;
+  max_guests: number | string;
+  total_units?: number | string;
+}
+
+function normalizeRoom(raw: RawRoom, fallbackHotelId = ""): Room {
+  const basePrice = Number(raw.base_price ?? 0);
+  return {
+    id: String(raw.id),
+    hotelId: String(raw.hotel_id ?? fallbackHotelId),
+    name: raw.name ?? "",
+    basePrice,
+    price: basePrice,
+    maxGuests: Number(raw.max_guests ?? 1),
+    totalUnits: Number(raw.total_units ?? 1),
+  };
 }
 
 /** Rooms a guest can book at a hotel (backend: GET /api/hotels/{id}/rooms). */
 export async function getHotelRooms(hotelId: string): Promise<Room[]> {
   try {
-    const rows = await apiList<RawRoom>(`/hotels/${hotelId}/rooms?page_size=100`);
-    return rows.map((r) => ({
-      id: String(r.id),
-      name: r.name,
-      price: Number(r.base_price),
-      maxGuests: r.max_guests,
-    }));
+    const rows = await apiListAll<RawRoom>(`/hotels/${hotelId}/rooms`);
+    return rows.map((r) => normalizeRoom(r, hotelId));
   } catch {
     return [];
   }
+}
+
+export interface RoomInput {
+  name: string;
+  basePrice: number;
+  maxGuests: number;
+  totalUnits: number;
+}
+
+export async function createRoom(hotelId: string, input: RoomInput): Promise<Room> {
+  if (!isSafeId(hotelId)) throw new Error("Invalid hotel id");
+  const raw = await apiFetch<RawRoom>(`/hotels/${encodeURIComponent(hotelId)}/rooms`, {
+    method: "POST",
+    body: JSON.stringify({
+      name: input.name,
+      base_price: input.basePrice,
+      max_guests: input.maxGuests,
+      total_units: input.totalUnits,
+    }),
+  });
+  clearHotelsCache();
+  return normalizeRoom(raw, hotelId);
+}
+
+export async function updateRoom(roomId: string, patch: Partial<RoomInput>): Promise<Room> {
+  if (!isSafeId(roomId)) throw new Error("Invalid room id");
+  const body: Record<string, unknown> = {};
+  if (patch.name !== undefined) body.name = patch.name;
+  if (patch.basePrice !== undefined) body.base_price = patch.basePrice;
+  if (patch.maxGuests !== undefined) body.max_guests = patch.maxGuests;
+  if (patch.totalUnits !== undefined) body.total_units = patch.totalUnits;
+  const raw = await apiFetch<RawRoom>(`/rooms/${encodeURIComponent(roomId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+  clearHotelsCache();
+  return normalizeRoom(raw);
+}
+
+export async function deleteRoom(roomId: string): Promise<void> {
+  if (!isSafeId(roomId)) throw new Error("Invalid room id");
+  await apiFetch<void>(`/rooms/${encodeURIComponent(roomId)}`, { method: "DELETE" });
+  clearHotelsCache();
 }
 
 export interface CreateBookingPayload {
@@ -546,14 +644,31 @@ export function subscribeInboxEvents(onRefresh: () => void, signal: AbortSignal)
     });
 
   (async () => {
+    // Same 401 handling as apiFetch: refresh once, retry, otherwise end the
+    // session instead of silently reconnecting with a dead token forever.
+    const openStream = () =>
+      fetch(`${API_BASE_URL}/admin/inbox/events`, {
+        headers: { Authorization: `Bearer ${getAccessToken() ?? ""}` },
+        cache: "no-store",
+        signal,
+      });
+
     while (!signal.aborted) {
       let reconnectIn = 3000;
       try {
-        const res = await fetch(`${API_BASE_URL}/admin/inbox/events`, {
-          headers: { Authorization: `Bearer ${getAccessToken() ?? ""}` },
-          cache: "no-store",
-          signal,
-        });
+        let res = await openStream();
+        if (res.status === 401) {
+          const refreshed = await refreshAccessToken();
+          if (!refreshed) {
+            clearSession();
+            return;
+          }
+          res = await openStream();
+        }
+        if (res.status === 401) {
+          clearSession();
+          return;
+        }
         if (!res.ok || !res.body) {
           await sleep(10_000);
           continue;
@@ -727,11 +842,29 @@ export function getAdminHotel(id: string): Promise<AdminHotel | null> {
   });
 }
 
+// The backend derives startingPrice from rooms; never send it from the hotel
+// form, even though the legacy AdminHotelInput type still requires the field.
+function adminHotelPayload(input: AdminHotelInput) {
+  const { name, location, propertyType, description, amenities, status } = input;
+  return { name, location, propertyType, description, amenities, status };
+}
+
+function adminHotelPatchPayload(input: Partial<AdminHotelInput>) {
+  const payload: Partial<AdminHotelInput> = {};
+  if (input.name !== undefined) payload.name = input.name;
+  if (input.location !== undefined) payload.location = input.location;
+  if (input.propertyType !== undefined) payload.propertyType = input.propertyType;
+  if (input.description !== undefined) payload.description = input.description;
+  if (input.amenities !== undefined) payload.amenities = input.amenities;
+  if (input.status !== undefined) payload.status = input.status;
+  return payload;
+}
+
 export function createAdminHotel(input: AdminHotelInput): Promise<AdminHotel> {
   return adminRequest(() =>
     apiFetch<AdminHotel>(adminPath("hotels"), {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify(adminHotelPayload(input)),
     }),
   );
 }
@@ -743,7 +876,7 @@ export function updateAdminHotel(
   return adminRequest(() =>
     apiFetch<AdminHotel>(adminPath("hotels", id), {
       method: "PATCH",
-      body: JSON.stringify(input),
+      body: JSON.stringify(adminHotelPatchPayload(input)),
     }),
   );
 }
@@ -857,6 +990,7 @@ interface RawMediaPhoto {
   photo?: string;
   position?: number | string;
   order?: number | string;
+  alt?: string;
 }
 
 interface RawMediaVideo {
@@ -865,6 +999,7 @@ interface RawMediaVideo {
   video?: string;
   poster?: string;
   poster_url?: string;
+  caption?: string;
 }
 
 interface RawHotelMedia {
@@ -875,20 +1010,33 @@ interface RawHotelMedia {
 
 function normalizeHotelPhoto(raw: RawMediaPhoto | string, index: number): HotelPhoto | null {
   const value = typeof raw === "string" ? { url: raw } : raw;
-  if (!value.url) return null;
+  const url = value.url;
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  const alt = typeof value.alt === "string" && value.alt.trim() ? value.alt : undefined;
   return {
     id: String(value.id ?? `photo-${index}`),
-    url: value.url,
-    position: Number(value.position ?? value.order ?? index),
+    url,
+    // Backend sends `order`; `position` is the legacy fallback.
+    position: Number(value.order ?? value.position ?? index),
+    ...(alt ? { alt } : {}),
   };
 }
 
 function normalizeHotelVideo(raw: RawMediaVideo | string | null | undefined): HotelVideo | null {
   if (!raw) return null;
-  if (typeof raw === "string") return { url: raw };
+  if (typeof raw === "string") {
+    if (!/^https?:\/\//i.test(raw)) return null;
+    return { url: raw };
+  }
   const url = raw.url ?? raw.video;
-  if (!url) return null;
-  return { url, posterUrl: raw.poster_url ?? raw.poster };
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  const posterUrl = raw.poster_url ?? raw.poster;
+  return {
+    ...(raw.id !== undefined ? { id: String(raw.id) } : {}),
+    url,
+    ...(posterUrl ? { posterUrl } : {}),
+    ...(raw.caption ? { caption: raw.caption } : {}),
+  };
 }
 
 /** Hotel photos + video. Returns null when the endpoint (or the media) is absent. */
@@ -926,19 +1074,34 @@ interface RawReel {
   posterUrl?: string;
   poster?: string;
   thumbnail_url?: string;
+  min_price?: number | string | null;
   starting_price?: number | string | null;
   startingPrice?: number | string | null;
   price?: number | string | null;
   caption?: string;
   title?: string;
+  likes_count?: number | string | null;
+  comments_count?: number | string | null;
+  views_count?: number | string | null;
+  liked_by_me?: boolean | null;
+}
+
+/** Turns a backend count into a number, or undefined when the API omitted it. */
+function optionalCount(value: number | string | null | undefined): number | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function normalizeReel(raw: RawReel): Reel | null {
   const videoUrl = raw.video_url ?? raw.videoUrl ?? raw.video ?? raw.url;
   if (!videoUrl) return null;
   const hotelId = String(raw.hotel_id ?? raw.hotelId ?? "");
-  const priceValue = raw.starting_price ?? raw.startingPrice ?? raw.price;
+  const priceValue = raw.min_price ?? raw.starting_price ?? raw.startingPrice ?? raw.price;
   const startingPrice = priceValue === null || priceValue === undefined ? undefined : Number(priceValue);
+  const likes = optionalCount(raw.likes_count);
+  const comments = optionalCount(raw.comments_count);
+  const views = optionalCount(raw.views_count);
   return {
     id: String(raw.id ?? (hotelId || videoUrl)),
     hotelId,
@@ -948,20 +1111,63 @@ function normalizeReel(raw: RawReel): Reel | null {
     posterUrl: raw.poster_url ?? raw.posterUrl ?? raw.poster ?? raw.thumbnail_url ?? "",
     startingPrice: Number.isFinite(startingPrice) ? startingPrice : undefined,
     caption: raw.caption ?? raw.title,
+    ...(likes !== undefined ? { likes } : {}),
+    ...(comments !== undefined ? { comments } : {}),
+    ...(views !== undefined ? { views } : {}),
+    ...(typeof raw.liked_by_me === "boolean" ? { likedByMe: raw.liked_by_me } : {}),
   };
 }
 
-/** Guest video feed. Returns [] until the backend endpoint exists. */
+/** Reads reel pages until `maxItems` is reached or the API stops paging. */
+async function fetchReelRows(
+  pageSize: number,
+  maxPages: number,
+  maxItems: number,
+): Promise<RawReel[]> {
+  const all: RawReel[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const data = await apiFetch<
+      RawReel[] | { results?: RawReel[]; next?: string | null }
+    >(`/reels?page_size=${pageSize}&page=${page}`);
+    if (Array.isArray(data)) {
+      all.push(...data);
+      break;
+    }
+    const rows = data.results ?? [];
+    all.push(...rows);
+    if (!data.next || rows.length === 0 || all.length >= maxItems) break;
+  }
+  return all;
+}
+
+function normalizeReels(rows: RawReel[]): Reel[] {
+  return rows
+    .map(normalizeReel)
+    .filter((reel): reel is Reel => reel !== null);
+}
+
+/** Guest video feed. Follows `next` pages (capped) until `limit` items. */
 export async function getReels(limit = 20): Promise<Reel[]> {
   try {
-    const data = await apiFetch<RawReel[] | { results?: RawReel[] }>(
-      `/reels?limit=${limit}`,
-    );
-    const rows = Array.isArray(data) ? data : data.results ?? [];
-    return rows
-      .map(normalizeReel)
-      .filter((reel): reel is Reel => reel !== null)
-      .slice(0, limit);
+    const pageSize = Math.max(1, Math.min(100, limit));
+    const rows = await fetchReelRows(pageSize, 10, limit);
+    return normalizeReels(rows).slice(0, limit);
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      (err.status === 404 || err.status === 405 || err.status === 501)
+    ) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+/** Every reel, for the admin overview (never only page 1). */
+async function getAllReels(): Promise<Reel[]> {
+  try {
+    const rows = await fetchReelRows(100, 20, Number.MAX_SAFE_INTEGER);
+    return normalizeReels(rows);
   } catch (err) {
     if (
       err instanceof ApiError &&
@@ -975,11 +1181,22 @@ export async function getReels(limit = 20): Promise<Reel[]> {
 
 const ANON_KEY_STORAGE_KEY = "sansaaric-anon";
 
+/** UUID v4, with a fallback for non-secure origins without crypto.randomUUID. */
+function newUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const value = (Math.random() * 16) | 0;
+    return (char === "x" ? value : (value & 0x3) | 0x8).toString(16);
+  });
+}
+
 function getOrCreateAnonKey(): string {
   if (typeof localStorage === "undefined") return "";
   let key = localStorage.getItem(ANON_KEY_STORAGE_KEY);
   if (!key) {
-    key = crypto.randomUUID();
+    key = newUuid();
     try {
       localStorage.setItem(ANON_KEY_STORAGE_KEY, key);
     } catch {
@@ -989,8 +1206,9 @@ function getOrCreateAnonKey(): string {
   return key;
 }
 
-/** Track a reel engagement event. Fire-and-forget; failures never break the UI. */
-export async function trackReelEvent(
+/** Track any registered engagement event. Fire-and-forget; never breaks the UI. */
+export async function trackEvent(
+  itemType: "hotel" | "reel",
   itemId: string,
   action: string,
   context?: Record<string, unknown>,
@@ -1007,22 +1225,36 @@ export async function trackReelEvent(
       headers["X-Anon-Key"] = anonKey;
     }
 
-    await fetch(`${API_BASE_URL}/api/events`, {
+    // API_BASE_URL already ends in `/api`; appending `/api/events` would hit
+    // `/api/api/events` and silently lose every engagement event.
+    const response = await fetch(`${API_BASE_URL}/events`, {
       method: "POST",
       headers,
       body: JSON.stringify({
         events: [{
-          id: crypto.randomUUID(),
-          item_type: "reel",
+          id: newUuid(),
+          item_type: itemType,
           item_id: itemId,
           action,
           context: context ?? {},
         }],
       }),
-    }).catch(() => undefined);
+    });
+    if (!response.ok && process.env.NODE_ENV !== "production") {
+      console.warn(`[recommendations] tracking failed with HTTP ${response.status}`);
+    }
   } catch {
     // Silently ignore tracking failures.
   }
+}
+
+/** Track a reel engagement event. */
+export function trackReelEvent(
+  itemId: string,
+  action: string,
+  context?: Record<string, unknown>,
+): Promise<void> {
+  return trackEvent("reel", itemId, action, context);
 }
 
 function mediaUnavailable(err: unknown): never {
@@ -1120,11 +1352,14 @@ async function adminUpload<T>(
 export async function uploadHotelPhoto(
   hotelId: string,
   file: File,
+  alt?: string,
   onProgress?: (percent: number) => void,
 ): Promise<HotelPhoto | null> {
   const path = adminPath("hotels", hotelId, "/photos");
   const form = new FormData();
   form.append("file", file, sanitizeFileName(file.name));
+  const trimmedAlt = alt?.trim();
+  if (trimmedAlt) form.append("alt", trimmedAlt);
   try {
     const raw = await adminUpload<RawMediaPhoto | null>(path, form, onProgress);
     return raw ? normalizeHotelPhoto(raw, 0) : null;
@@ -1145,26 +1380,41 @@ export async function deleteHotelPhoto(hotelId: string, photoId: string): Promis
 
 export async function reorderHotelPhotos(hotelId: string, ids: string[]): Promise<void> {
   if (ids.some((id) => !isSafeId(id))) throw new Error("Invalid photo id");
+  const numericIds = ids.map(Number);
+  if (numericIds.some((id) => !Number.isInteger(id))) throw new Error("Invalid photo id");
   const path = adminPath("hotels", hotelId, "/photos/order");
   try {
     await adminRequest(() =>
-      apiFetch<void>(path, { method: "PATCH", body: JSON.stringify({ ids }) }),
+      apiFetch<void>(path, { method: "PATCH", body: JSON.stringify({ ids: numericIds }) }),
     );
   } catch (err) {
     mediaUnavailable(err);
   }
 }
 
+export interface UploadHotelVideoOptions {
+  /** Optional poster image shown before the video plays. */
+  poster?: File | null;
+  /** Optional caption (max 500 characters, enforced by the backend). */
+  caption?: string;
+  onProgress?: (percent: number) => void;
+}
+
 export async function uploadHotelVideo(
   hotelId: string,
   file: File,
-  onProgress?: (percent: number) => void,
+  options: UploadHotelVideoOptions = {},
 ): Promise<HotelVideo | null> {
   const path = adminPath("hotels", hotelId, "/video");
   const form = new FormData();
   form.append("file", file, sanitizeFileName(file.name));
+  if (options.poster) {
+    form.append("poster", options.poster, sanitizeFileName(options.poster.name));
+  }
+  const caption = options.caption?.trim();
+  if (caption) form.append("caption", caption);
   try {
-    const raw = await adminUpload<RawMediaVideo | null>(path, form, onProgress);
+    const raw = await adminUpload<RawMediaVideo | null>(path, form, options.onProgress);
     return normalizeHotelVideo(raw ?? null);
   } catch (err) {
     mediaUnavailable(err);
@@ -1178,4 +1428,204 @@ export async function deleteHotelVideo(hotelId: string): Promise<void> {
   } catch (err) {
     mediaUnavailable(err);
   }
+}
+
+// ----- Reels: likes, comments, views (BACKEND-REELS-CONTRACT.md) -----------
+// The backend may not ship these yet. Callers check isReelsFeatureUnavailable()
+// on the caught error and hide the feature instead of showing fake numbers.
+
+export function isReelsFeatureUnavailable(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.status === 404 || err.status === 405 || err.status === 501)
+  );
+}
+
+export const REELS_UNAVAILABLE_MESSAGE = "Not available yet.";
+
+interface RawReelComment {
+  id: string | number;
+  text?: string;
+  created_at?: string;
+  author_name?: string;
+  author_email?: string;
+}
+
+function normalizeReelComment(raw: RawReelComment): ReelComment {
+  return {
+    id: String(raw.id),
+    text: raw.text ?? "",
+    createdAt: raw.created_at ?? "",
+    authorName: raw.author_name ?? "Guest",
+    ...(raw.author_email ? { authorEmail: raw.author_email } : {}),
+  };
+}
+
+interface ReelCommentPage<T> {
+  rows: T[];
+  hasMore: boolean;
+}
+
+async function fetchReelCommentPage<T>(
+  path: string,
+  page: number,
+  pageSize: number,
+): Promise<ReelCommentPage<T>> {
+  const data = await apiFetch<T[] | { results?: T[]; next?: string | null }>(
+    `${path}?page=${page}&page_size=${pageSize}`,
+  );
+  if (Array.isArray(data)) return { rows: data, hasMore: false };
+  const rows = data.results ?? [];
+  return { rows, hasMore: Boolean(data.next) && rows.length > 0 };
+}
+
+/** One page of a reel's comments, newest first (public: no email field). */
+export async function getReelComments(
+  reelId: string,
+  page = 1,
+  pageSize = 20,
+): Promise<{ comments: ReelComment[]; hasMore: boolean }> {
+  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  const result = await fetchReelCommentPage<RawReelComment>(
+    `/reels/${encodeURIComponent(reelId)}/comments`,
+    page,
+    pageSize,
+  );
+  return { comments: result.rows.map(normalizeReelComment), hasMore: result.hasMore };
+}
+
+export async function createReelComment(reelId: string, text: string): Promise<ReelComment> {
+  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  const body = text.trim();
+  if (body.length < 1 || body.length > 300) {
+    throw new Error("Comment must be 1-300 characters.");
+  }
+  const raw = await apiFetch<RawReelComment>(
+    `/reels/${encodeURIComponent(reelId)}/comments`,
+    { method: "POST", body: JSON.stringify({ text: body }) },
+  );
+  return normalizeReelComment(raw);
+}
+
+export async function deleteReelComment(reelId: string, commentId: string): Promise<void> {
+  if (!isSafeId(reelId) || !isSafeId(commentId)) throw new Error("Invalid id");
+  await apiFetch<void>(
+    `/reels/${encodeURIComponent(reelId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** Liking twice is fine; the response is the fresh count. */
+export async function likeReel(reelId: string): Promise<number> {
+  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  const data = await apiFetch<{ likes?: number | string }>(
+    `/reels/${encodeURIComponent(reelId)}/like`,
+    { method: "POST" },
+  );
+  return Number(data?.likes ?? 0);
+}
+
+export async function unlikeReel(reelId: string): Promise<number> {
+  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  const data = await apiFetch<{ likes?: number | string }>(
+    `/reels/${encodeURIComponent(reelId)}/like`,
+    { method: "DELETE" },
+  );
+  return Number(data?.likes ?? 0);
+}
+
+/** Every page of the staff comment list (includes author_email). */
+export async function getAdminReelComments(reelId: string): Promise<ReelComment[]> {
+  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  return adminRequest(async () => {
+    const all: ReelComment[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const result = await fetchReelCommentPage<RawReelComment>(
+        `/admin/reels/${encodeURIComponent(reelId)}/comments`,
+        page,
+        100,
+      );
+      all.push(...result.rows.map(normalizeReelComment));
+      if (!result.hasMore) break;
+    }
+    return all;
+  });
+}
+
+export async function deleteAdminReelComment(
+  reelId: string,
+  commentId: string,
+): Promise<void> {
+  if (!isSafeId(reelId) || !isSafeId(commentId)) throw new Error("Invalid id");
+  await adminRequest(() =>
+    apiFetch<void>(
+      `/admin/reels/${encodeURIComponent(reelId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "DELETE" },
+    ),
+  );
+}
+
+/** Runs `task` over `items` with at most `limit` promises in flight. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await task(items[index]);
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Admin reels overview: every hotel plus its video (one video per hotel).
+ * Media is fetched at most 5 hotels at a time; a failed media request marks
+ * only that row (`error: true`) instead of failing the whole page.
+ */
+export async function getAdminReelsOverview(): Promise<AdminReelRow[]> {
+  const hotels = await getAdminHotels();
+  // Counts are only added when GET /reels sends them (it may not, yet).
+  const counts = new Map<string, { likes?: number; comments?: number; views?: number }>();
+  await getAllReels()
+    .then((reels) => {
+      for (const reel of reels) {
+        counts.set(reel.id, {
+          ...(reel.likes !== undefined ? { likes: reel.likes } : {}),
+          ...(reel.comments !== undefined ? { comments: reel.comments } : {}),
+          ...(reel.views !== undefined ? { views: reel.views } : {}),
+        });
+      }
+    })
+    .catch(() => undefined);
+
+  const rows = await mapWithConcurrency(hotels, 5, async (hotel) => {
+    let media: HotelMediaApi | null = null;
+    let failed = false;
+    try {
+      media = await getHotelMedia(hotel.id);
+    } catch {
+      failed = true;
+    }
+    const video = media?.video ?? null;
+    const engagement = video?.id ? counts.get(video.id) : undefined;
+    return {
+      hotelId: hotel.id,
+      hotelName: hotel.name,
+      location: hotel.location,
+      status: hotel.status,
+      video,
+      photoCount: media?.photos.length ?? 0,
+      ...(failed ? { error: true } : {}),
+      ...(engagement ?? {}),
+    } satisfies AdminReelRow;
+  });
+
+  return rows.sort((a, b) => a.hotelName.localeCompare(b.hotelName));
 }

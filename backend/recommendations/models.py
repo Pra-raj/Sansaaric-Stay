@@ -92,6 +92,43 @@ class ItemOverride(models.Model):
         return f"{self.item_type}:{self.item_id} {sign}{self.modifier:.2f}"
 
 
+class ReelLike(models.Model):
+    """A guest's like on a hotel's promotional video (one per guest/reel)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reel_likes"
+    )
+    hotel = models.ForeignKey(
+        "hotels.Hotel", on_delete=models.CASCADE, related_name="reel_likes"
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        unique_together = [("user", "hotel")]
+
+    def __str__(self):
+        return f"like {self.hotel_id} by {self.user_id}"
+
+
+class ReelComment(models.Model):
+    """A public comment on a hotel's promotional video."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reel_comments"
+    )
+    hotel = models.ForeignKey(
+        "hotels.Hotel", on_delete=models.CASCADE, related_name="reel_comments"
+    )
+    text = models.CharField(max_length=300)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"comment {self.id} on {self.hotel_id}"
+
+
 class MetricSnapshot(models.Model):
     """One nightly row per (date, surface, item_type). First-touch attribution."""
 

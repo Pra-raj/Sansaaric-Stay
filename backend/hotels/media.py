@@ -101,4 +101,7 @@ def public_url(file_field):
         )
     if not base:
         return file_field.url
-    return f"{base.rstrip('/')}/{quote(file_field.name, safe='/')}"
+    # Supabase public object URLs require the bucket in the path:
+    # https://{ref}.supabase.co/storage/v1/object/public/{bucket}/{path}
+    bucket = settings.SUPABASE_MEDIA_BUCKET
+    return f"{base.rstrip('/')}/{bucket}/{quote(file_field.name, safe='/')}"

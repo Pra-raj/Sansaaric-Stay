@@ -160,7 +160,9 @@ def serialize_results(scored, hotels_by_id, strategy, cold_start) -> dict:
     return {"strategy": strategy, "cold_start": cold_start, "results": results}
 
 
-def serialize_reel_results(scored, hotels_by_id, strategy, cold_start) -> dict:
+def serialize_reel_results(
+    scored, hotels_by_id, strategy, cold_start, request=None, liked_ids=None
+) -> dict:
     """Render ``{strategy, cold_start, results}`` for reels preserving scored order.
 
     Iterating ``scored`` (not the hydrated hotels) is what keeps ranking intact;
@@ -170,5 +172,10 @@ def serialize_reel_results(scored, hotels_by_id, strategy, cold_start) -> dict:
     for item in scored:
         hotel = hotels_by_id.get(item.reel_id)
         if hotel is not None:
-            results.append(ReelSerializer(hotel).data)
+            results.append(
+                ReelSerializer(
+                    hotel,
+                    context={"request": request, "liked_ids": liked_ids},
+                ).data
+            )
     return {"strategy": strategy, "cold_start": cold_start, "results": results}

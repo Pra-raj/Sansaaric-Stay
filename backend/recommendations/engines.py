@@ -6,6 +6,8 @@ co-occurrence affinity layer, ItemOverride steering, and the Redis result
 cache. Heavy work — building the aggregates from the event stream — lives in
 ``training.py`` and runs nightly in the worker.
 
+Tunables live in ``settings.RECOMMENDATIONS`` (see ``config()``).
+
 Scoring shape (design doc §5):
 
     score(i) = (1 - w(u)) · context(i, u) + w(u) · affinity(i, u) + override(i)
@@ -24,15 +26,15 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
-from . import events as events_module
 from . import features as features_module
 from .features import GEO_FLOOR_KM, HotelFeatures, ReelFeatures, haversine_km
 
 logger = logging.getLogger(__name__)
 
-# Constants with fixed meaning; tunables live in settings.RECO.
+# Constants with fixed meaning; tunables live in settings.RECOMMENDATIONS.
 PEER_POOL = 200               # neighbours fetched when rebuilding a co-occur row live
 SIMILAR_CONTENT_WEIGHT = 0.6
 SIMILAR_CF_WEIGHT = 0.4
@@ -41,10 +43,19 @@ PROFILE_TTL_SECONDS = 60
 RESULTS_TTL_SECONDS = 300
 EVENT_HORIZON_DAYS = 90
 EVENT_DONE_WEIGHT = {"save": 0.6, "click": 0.3, "view": 0.1}  # impression stays 0
+# Reel-specific actions. Reel ids equal hotel ids, so these feed the same
+# categorical/geo profile while leaving hotel signals untouched.
+REEL_EVENT_DONE_WEIGHT = {
+    "view": 0.1,
+    "complete": 0.3,
+    "like": 0.5,
+    "save": 0.6,
+    "click_hotel": 0.8,
+}
 
 COOC_KEY_PREFIX = "reco:v:cooc"          # + :{item_type}
-OVERRIDE_KEY_PREFIX = "reco:override"    # + :{item_type}
 CTR_KEY_PREFIX = "reco:agg:ctr"          # + :{item_type}
+RESULT_GENERATION_KEY = "reco:results:generation"
 
 BOOKING_WEIGHTS = {"completed": 1.0, "confirmed": 0.8, "pending": 0.4, "cancelled": 0.1}
 REVIEW_WEIGHTS = {1: -1.2, 2: -0.8, 3: 0.3, 4: 1.0, 5: 1.0}
@@ -72,7 +83,6 @@ DEFAULTS = {
     "MAX_LIMIT": 50,
     "TRAINING_GATE_MIN_ITEMS": 50,
     "TRAINING_GATE_MIN_INTERACTIONS": 10_000,
-    "REDIS_URL": "",
     "THROTTLE_AUTHED_PER_MIN": 600,
     "THROTTLE_ANON_PER_MIN": 60,
     "MAX_BATCH": 50,
@@ -80,9 +90,9 @@ DEFAULTS = {
 
 
 def config() -> dict:
-    """Tuning parameters: built-in defaults, overridable by ``settings.RECO``."""
+    """Tuning parameters: built-in defaults, overridable by ``settings.RECOMMENDATIONS``."""
     cfg = dict(DEFAULTS)
-    cfg.update(getattr(settings, "RECO", {}) or {})
+    cfg.update(getattr(settings, "RECOMMENDATIONS", {}) or {})
     return cfg
 
 
@@ -141,12 +151,13 @@ def _as_float(value):
     return float(value)
 
 
-def build_profile(user) -> TasteProfile:
+def build_profile(user, item_type: str = "hotel") -> TasteProfile:
     """Build a :class:`TasteProfile`; an empty one for anonymous callers.
 
     Bookings/reviews keep the strongest signals with exactly the old engine's
-    semantics; tracked events (save/click/view over the last 90 days) extend the
-    interaction map, so personalization exists long before a guest books.
+    semantics; tracked events over the last 90 days extend the interaction map,
+    so personalization exists long before a guest books. ``item_type`` selects
+    the event stream (``hotel`` or ``reel``); reels have their own action weights.
     Categorical/geo features stay booking/review-derived — events there would be
     enrichment theatre at this data scale.
     """
@@ -210,9 +221,13 @@ def build_profile(user) -> TasteProfile:
     from .models import TrackingEvent
 
     event_rows = TrackingEvent.objects.filter(
-        user=user, item_type="hotel", created_at__gte=timezone.now() - timedelta(days=EVENT_HORIZON_DAYS)
+        user=user, item_type=item_type,
+        created_at__gte=timezone.now() - timedelta(days=EVENT_HORIZON_DAYS),
     ).values_list("item_id", "action")
-    event_weights = cfg.get("EVENT_DONE_WEIGHT", EVENT_DONE_WEIGHT)
+    if item_type == "hotel":
+        event_weights = cfg.get("EVENT_DONE_WEIGHT", EVENT_DONE_WEIGHT)
+    else:
+        event_weights = cfg.get("REEL_EVENT_DONE_WEIGHT", REEL_EVENT_DONE_WEIGHT)
     for item_id, action in event_rows:
         weight = event_weights.get(action)
         if not weight or not str(item_id).isdigit():
@@ -225,7 +240,7 @@ def build_profile(user) -> TasteProfile:
         total_geo_weight = sum(weight for _, _, weight in geo_points)
         if total_geo_weight > 0:
             latitude = sum(lat * w for lat, _, w in geo_points) / total_geo_weight
-            longitude = sum(lon * w for _, _, w in geo_points) / total_geo_weight
+            longitude = sum(lng * w for _, lng, w in geo_points) / total_geo_weight
 
     return TasteProfile(
         user_id=user.id,
@@ -240,29 +255,29 @@ def build_profile(user) -> TasteProfile:
     )
 
 
-def read_profile(user) -> TasteProfile:
+def read_profile(user, item_type: str = "hotel") -> TasteProfile:
     """``build_profile`` with a short Redis cache in front of the DB work."""
     if not getattr(user, "is_authenticated", False):
         return TasteProfile()
 
-    client = events_module.get_redis()
-    key = f"reco:profile:{user.id}"
-    raw = None
-    if client is not None:
-        try:
-            raw = client.get(key)
-        except Exception:  # noqa: BLE001 — cache is best-effort
-            raw = None
+    key = (
+        f"reco:profile:{user.id}"
+        if item_type == "hotel"
+        else f"reco:profile:{item_type}:{user.id}"
+    )
+    try:
+        raw = cache.get(key)
+    except Exception:  # noqa: BLE001 — cache is best-effort
+        raw = None
     cached = _profile_from_json(raw)
     if cached is not None:
         return cached
 
-    profile = build_profile(user)
-    if client is not None:
-        try:
-            client.set(key, _profile_json(profile), ex=PROFILE_TTL_SECONDS)
-        except Exception:  # noqa: BLE001
-            pass
+    profile = build_profile(user, item_type)
+    try:
+        cache.set(key, _profile_json(profile), PROFILE_TTL_SECONDS)
+    except Exception:  # noqa: BLE001
+        pass
     return profile
 
 
@@ -412,24 +427,15 @@ def _parse_iso(raw: str):
     return value
 
 
-# --- Redis aggregates (built nightly by training.py) --------------------------
+# --- shared-cache aggregates (built nightly by training.py) -------------------
 
 
-def _load_hash_json(client, key) -> dict[str, dict[str, float]]:
-    """Read a Redis hash of JSON dicts (field -> {peer: weight}); best-effort."""
-    if client is None:
-        return {}
+def _load_aggregate(key) -> dict:
+    """Read one cached aggregate dict; missing/broken cache yields ``{}``."""
     try:
-        rows = client.hgetall(key)
+        return cache.get(key) or {}
     except Exception:  # noqa: BLE001 — aggregates are optional inputs
         return {}
-    out = {}
-    for hash_field, raw in rows.items():
-        try:
-            out[str(hash_field)] = {str(k): float(v) for k, v in json.loads(raw).items()}
-        except (ValueError, TypeError):
-            continue
-    return out
 
 
 def affinity_scores(profile, candidate_ids, item_type: str = "hotel") -> dict[int, float]:
@@ -448,8 +454,7 @@ def affinity_scores(profile, candidate_ids, item_type: str = "hotel") -> dict[in
     }
     if not history:
         return {}
-    client = events_module.get_redis()
-    cooc = _load_hash_json(client, f"{COOC_KEY_PREFIX}:{item_type}")
+    cooc = _load_aggregate(f"{COOC_KEY_PREFIX}:{item_type}")
     if not cooc:
         return {}
 
@@ -484,14 +489,7 @@ def affinity_scores(profile, candidate_ids, item_type: str = "hotel") -> dict[in
 
 
 def load_overrides(item_type: str = "hotel") -> dict[int, float]:
-    """Active ItemOverride modifiers; DB fallback when Redis is unreachable."""
-    client = events_module.get_redis()
-    if client is not None:
-        try:
-            rows = client.hgetall(f"{OVERRIDE_KEY_PREFIX}:{item_type}")
-            return {int(field): float(mod) for field, mod in rows.items()}
-        except Exception:  # noqa: BLE001
-            pass
+    """Active ItemOverride modifiers, read straight from Postgres."""
     from .models import ItemOverride
 
     out = {}
@@ -504,17 +502,23 @@ def load_overrides(item_type: str = "hotel") -> dict[int, float]:
     return out
 
 
+def bump_result_generation() -> None:
+    """Invalidate every cached result page without scanning cache keys."""
+    try:
+        cache.set(RESULT_GENERATION_KEY, int(cache.get(RESULT_GENERATION_KEY, 0) or 0) + 1, None)
+    except Exception:  # noqa: BLE001 — cache is best-effort
+        pass
+
+
 def load_ctr(item_type: str = "hotel") -> dict[int, float]:
     """Normalized 0..1 CTR levels from the nightly aggregates."""
-    rows = _load_hash_json(
-        events_module.get_redis(), f"{CTR_KEY_PREFIX}:{item_type}"
-    )
+    rows = _load_aggregate(f"{CTR_KEY_PREFIX}:{item_type}")
     out = {}
     for field, payload in rows.items():
         level = payload.get("ctr_level")
         if level is None:
             continue
-        if field.isdigit():
+        if str(field).isdigit():
             out[int(field)] = max(0.0, min(1.0, float(level)))
     return out
 
@@ -533,46 +537,31 @@ def results_cache_key(user_id, limit, exclude, check_in, check_out, guests, **ex
         str(guests or ""),
     ]
     parts.extend(f"{key}={value}" for key, value in sorted(extra.items()))
+    try:
+        parts.append(f"gen={int(cache.get(RESULT_GENERATION_KEY, 0) or 0)}")
+    except Exception:  # noqa: BLE001
+        pass
     digest = hashlib.md5("|".join(parts).encode("utf-8")).hexdigest()[:16]
     return f"reco:results:{digest}"
 
 
 def cache_get(key):
-    client = events_module.get_redis()
-    if client is None:
-        return None
     try:
-        raw = client.get(key)
-    except Exception:  # noqa: BLE001
-        return None
-    if not raw:
-        return None
-    try:
-        return json.loads(raw)
-    except ValueError:
+        return cache.get(key)
+    except Exception:  # noqa: BLE001 — cache is best-effort
         return None
 
 
 def cache_set(key, payload, ttl=RESULTS_TTL_SECONDS):
-    client = events_module.get_redis()
-    if client is None:
-        return
     try:
-        client.set(key, json.dumps(payload, separators=(",", ":")), ex=ttl)
+        cache.set(key, payload, ttl)
     except Exception:  # noqa: BLE001
         pass
 
 
 def clear_result_cache():
-    """Drop every cached result (override edits and tests)."""
-    client = events_module.get_redis()
-    if client is None:
-        return
-    try:
-        for key in client.scan_iter("reco:results:*", count=200):
-            client.delete(key)
-    except Exception:  # noqa: BLE001
-        pass
+    """Invalidate every cached result page (kept as the public helper)."""
+    bump_result_generation()
 
 
 # --- ranking ------------------------------------------------------------------
@@ -702,7 +691,7 @@ def similar(
         interaction_count=1,
     )
 
-    cooc = _load_hash_json(events_module.get_redis(), f"{COOC_KEY_PREFIX}:hotel")
+    cooc = _load_aggregate(f"{COOC_KEY_PREFIX}:hotel")
     row = cooc.get(str(seed_id))
     if not row:
         row = _live_cooc_row(seed_id, user_id)
@@ -788,8 +777,8 @@ def reel_popularity_score(reel: ReelFeatures, cfg: dict) -> float:
     return (1.0 - popularity_weight) * quality + popularity_weight * reel.engagement_level
 
 
-def _reel_recency_boost(reel: ReelFeatures) -> float:
-    """Small boost for newer videos, halved yearly."""
+def _reel_recency_boost(reel: ReelFeatures, half_life_days: float = 365.0) -> float:
+    """Small boost for newer videos, halved every ``half_life_days``."""
     if not reel.created_at:
         return 0.0
     try:
@@ -797,7 +786,9 @@ def _reel_recency_boost(reel: ReelFeatures) -> float:
     except ValueError:
         return 0.0
     age_days = max(0.0, (timezone.now() - created).total_seconds() / 86400.0)
-    return math.pow(0.5, age_days / 365.0)
+    if half_life_days <= 0:
+        return 1.0
+    return math.pow(0.5, age_days / half_life_days)
 
 
 def rank_reels(
@@ -830,7 +821,9 @@ def rank_reels(
             pop = reel_popularity_score(reel, cfg)
             score = (
                 pop
-                + _reel_recency_boost(reel) * RECENCY_WEIGHT
+                + _reel_recency_boost(
+                    reel, cfg.get("REEL_RECENCY_HALF_LIFE_DAYS", 365.0)
+                ) * RECENCY_WEIGHT
                 + max(-1.0, min(1.0, overrides.get(reel_id, 0.0)))
             )
             scored.append(
@@ -849,7 +842,9 @@ def rank_reels(
                 (1.0 - weight) * context
                 + weight * aff
                 + max(-1.0, min(1.0, overrides.get(reel_id, 0.0)))
-                + _reel_recency_boost(reel) * RECENCY_WEIGHT
+                + _reel_recency_boost(
+                    reel, cfg.get("REEL_RECENCY_HALF_LIFE_DAYS", 365.0)
+                ) * RECENCY_WEIGHT
             )
             scored.append(
                 ScoredReel(
@@ -904,11 +899,10 @@ def rank_visible_hotels(user, params, exclude=None, profile=None):
     from api.visibility import visible_hotel_list
 
     cfg = config()
-    client = events_module.get_redis()
 
     queryset = visible_hotel_list(user)
     ids = list(queryset.values_list("id", flat=True))
-    features = features_module.load_features(client, ids) if ids else {}
+    features = features_module.load_features(ids) if ids else {}
 
     missing = [hotel_id for hotel_id in ids if hotel_id not in features]
     if missing:
@@ -919,15 +913,7 @@ def rank_visible_hotels(user, params, exclude=None, profile=None):
         )
         for hotel_id, feature in fallback.items():
             features[hotel_id] = feature
-            if client is not None:
-                try:
-                    client.hset(
-                        features_module.FEATURE_KEY,
-                        str(hotel_id),
-                        json.dumps(features_module.asdict(feature), separators=(",", ":")),
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+            features_module.store_hotel_feature(feature)
 
     if profile is None:
         profile = read_profile(user)

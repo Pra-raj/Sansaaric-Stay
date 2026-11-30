@@ -37,7 +37,10 @@ export function HotelGallery({ media, name }: { media: HotelMedia | HotelMediaAp
 
   return (
     <div className="space-y-2">
-      <div className="aspect-video overflow-hidden rounded-card bg-black shadow-xl">
+      <div
+        key={current.src}
+        className="anim-fade-in aspect-video overflow-hidden rounded-card bg-overlay shadow-xl"
+      >
         {current.kind === "video" ? (
           <video
             key={current.src}
@@ -61,12 +64,12 @@ export function HotelGallery({ media, name }: { media: HotelMedia | HotelMediaAp
             onClick={() => setActive(i)}
             aria-label={item.kind === "video" ? "Play video" : `Photo ${i + 1}`}
             aria-current={i === active ? "true" : undefined}
-            className={`relative h-16 w-24 shrink-0 overflow-hidden rounded-lg border-2 ${
+            className={`motion-press relative h-16 w-24 shrink-0 overflow-hidden rounded-lg border-2 ${
               i === active ? "border-brand-500" : "border-transparent"
             }`}
           >
             {item.kind === "video" ? (
-              <span className="flex h-full w-full items-center justify-center bg-black text-xs text-white">
+              <span className="flex h-full w-full items-center justify-center bg-overlay text-xs text-on-overlay">
                 ▶ Video
               </span>
             ) : (

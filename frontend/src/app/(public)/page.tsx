@@ -9,9 +9,13 @@ export const dynamic = "force-dynamic";
 export default function HomePage() {
   return (
     <div>
+      <div aria-hidden="true" className="scroll-progress fixed inset-x-0 top-0 z-50" />
       <HeroSlideShow />
+      <div aria-hidden="true" className="sections-divider" />
       <Recommendation />
+      <div aria-hidden="true" className="sections-divider" />
       <ReelsStrip />
+      <div aria-hidden="true" className="sections-divider" />
       <Destination />
     </div>
   );

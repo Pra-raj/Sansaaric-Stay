@@ -10,6 +10,10 @@ const columns = [
         href: "/search",
       },
       {
+        label: "Reels",
+        href: "/reels",
+      },
+      {
         label: "My Bookings",
         href: "/account",
       },
@@ -33,7 +37,7 @@ const columns = [
     links: [
       {
         label: "List your property",
-        href: "/partner",
+        href: "/contact?topic=list-property#message",
       },
     ],
   },

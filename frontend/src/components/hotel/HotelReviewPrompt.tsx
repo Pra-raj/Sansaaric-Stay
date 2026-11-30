@@ -13,7 +13,7 @@ import type { Booking } from "@/types";
 
 /** "Write a review" box on the hotel page. Shown only to guests with a finished stay here. */
 export function HotelReviewPrompt({ hotelName }: { hotelName: string }) {
-  const { isLoggedIn, user } = useAuth();
+  const { status, user } = useAuth();
   const { openLogin } = useAuthModal();
   const router = useRouter();
   const [eligible, setEligible] = useState<Booking[] | null>(null);
@@ -22,7 +22,7 @@ export function HotelReviewPrompt({ hotelName }: { hotelName: string }) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!isLoggedIn || !user) return;
+    if (status !== "authenticated" || !user) return;
     let alive = true;
     Promise.all([getMyBookings().catch(() => []), getMyReviews().catch((): MyReview[] => [])]).then(
       ([bookings, reviews]) => {
@@ -35,11 +35,13 @@ export function HotelReviewPrompt({ hotelName }: { hotelName: string }) {
     return () => {
       alive = false;
     };
-  }, [isLoggedIn, user, hotelName]);
+  }, [status, user, hotelName]);
 
   const box = "mb-4 rounded-card border border-border bg-surface p-4 shadow-sm";
 
-  if (!isLoggedIn) {
+  if (status === "loading") return null;
+
+  if (status === "anonymous") {
     return (
       <div className={`${box} flex items-center justify-between gap-3`}>
         <p className="text-sm text-ink-soft">Stayed here? Log in to write a review.</p>

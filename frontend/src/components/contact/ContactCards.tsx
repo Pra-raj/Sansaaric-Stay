@@ -7,7 +7,7 @@ import {
 } from "@/lib/social-links";
 
 const cardClass =
-  "group flex h-full min-w-0 flex-col rounded-card border border-border bg-surface p-5 shadow-sm transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-1 hover:border-brand-500/40 hover:shadow-lg motion-reduce:transition-none motion-reduce:hover:translate-y-0";
+  "motion-lift group flex h-full min-w-0 flex-col rounded-card border border-border bg-surface p-5 shadow-sm hover:border-brand-500/40";
 const iconBadgeClass =
   "flex size-11 items-center justify-center rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/15";
 
@@ -39,7 +39,7 @@ export function ContactCards() {
               </span>
               <span className="mt-3 block text-sm font-semibold">Call us</span>
               <span className="mt-1 block text-sm text-ink-soft">{CONTACT_PHONE_DISPLAY}</span>
-              <span className="mt-3 text-xs font-semibold text-brand-600 group-hover:underline">
+              <span className="link-underline mt-3 text-xs font-semibold text-brand-600 group-hover:underline">
                 Tap to call
               </span>
             </a>
@@ -64,11 +64,11 @@ export function ContactCards() {
                     {social.handle}
                   </span>
                   {social.label === "WhatsApp" ? (
-                    <span className="mt-3 inline-flex w-fit items-center rounded-full bg-brand-500 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors group-hover:bg-brand-600">
+                    <span className="mt-3 inline-flex w-fit items-center rounded-full motion-press bg-brand-600 px-3.5 py-1.5 text-xs font-semibold text-on-brand transition-colors group-hover:bg-brand-700">
                       Chat on WhatsApp
                     </span>
                   ) : (
-                    <span className="mt-3 text-xs font-semibold text-brand-600 group-hover:underline">
+                    <span className="link-underline mt-3 text-xs font-semibold text-brand-600 group-hover:underline">
                       Open profile
                     </span>
                   )}

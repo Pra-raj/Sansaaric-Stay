@@ -5,12 +5,15 @@ the rest of the API uses, so a draft or archived hotel is unreachable exactly
 as on ``/api/hotels``. ``/api/events`` is the behaviour-tracking intake — it
 accepts anonymous batches (throttled per IP) and carries no PII by design.
 """
+import hashlib
 import logging
 import uuid
 
+from django.db.models import Count
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import status, serializers as drf_serializers
 from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -19,8 +22,10 @@ from api.visibility import visible_hotel_or_404
 
 from . import engines
 from . import events as events_module
+from . import features as features_module
 from . import registry
 from . import serializers as reco_serializers
+from .models import ReelComment, ReelLike
 from .serializers import RecommendationResponseSerializer, serialize_results, serialize_reel_results
 
 logger = logging.getLogger(__name__)
@@ -184,7 +189,6 @@ class SimilarHotelListView(APIView):
             return Response(cached)
 
         from api.visibility import visible_hotel_list
-        from . import features as features_module
         from .serializers import serialize_results
 
         queryset = visible_hotel_list(request.user)
@@ -219,23 +223,26 @@ class ReelRecommendationListView(APIView):
         },
     )
     def get(self, request):
-        params = reco_serializers.RecommendationParams.from_query(request.query_params)
+        cfg = engines.config()
+        params = reco_serializers.RecommendationParams.from_query(
+            request.query_params, default_limit=cfg.get("REEL_DEFAULT_LIMIT")
+        )
         user_id = request.user.id if request.user.is_authenticated else None
 
-        key = params.cache_key(user_id, surface="reels")
+        key = params.cache_key(
+            user_id, surface="reels", ab=cfg.get("REEL_AB_SPLIT", 1.0)
+        )
         cached = engines.cache_get(key)
         if cached is not None:
             return Response(cached)
 
         user = request.user if request.user.is_authenticated else None
-        profile = engines.read_profile(user)
-        cfg = engines.config()
+        profile = engines.read_profile(user, item_type="reel")
 
         from api.visibility import visible_hotel_list
-        from . import features as features_module
 
         queryset = visible_hotel_list(user)
-        features = features_module.reel_features(queryset)
+        features = _load_reel_features(queryset, cfg)
 
         if not features:
             payload = {
@@ -252,19 +259,50 @@ class ReelRecommendationListView(APIView):
 
         # Newest-first injection for cold-start users (exploration / serendipity).
         if engines.is_cold_start(profile):
-            scored = _inject_newest_first(scored, features, injection_rate=0.15)
+            scored = _inject_newest_first(
+                scored, features,
+                injection_rate=cfg.get("REEL_NEWEST_INJECTION_RATE", 0.15),
+            )
+
+        # Rollback knob from the design doc: 0.0 serves every caller the old
+        # newest-first feed, values in (0, 1) split traffic deterministically.
+        split = cfg.get("REEL_AB_SPLIT", 1.0)
+        try:
+            split = float(split)
+        except (TypeError, ValueError):
+            split = 1.0
+        identity = str(user_id) if user_id else "anon"
+        bucket = int(hashlib.md5(identity.encode()).hexdigest()[:4], 16) / 0xFFFF
+        if bucket >= split:
+            scored = _newest_first(scored, features)
 
         scored = scored[: params.limit]
 
         # Hydrate hotel objects for serialization.
         wanted = [item.reel_id for item in scored]
-        hotels = queryset.select_related("location", "video").filter(id__in=wanted)
+        hotels = (
+            queryset.select_related("location", "video")
+            .filter(id__in=wanted)
+            .annotate(
+                likes_count=Count("reel_likes", distinct=True),
+                comments_count=Count("reel_comments", distinct=True),
+            )
+        )
         hotels_by_id = {hotel.id: hotel for hotel in hotels}
+        liked_ids = None
+        if user_id:
+            liked_ids = set(
+                ReelLike.objects.filter(
+                    user_id=user_id, hotel_id__in=wanted
+                ).values_list("hotel_id", flat=True)
+            )
 
         payload = serialize_reel_results(
             scored, hotels_by_id,
             engines.strategy_for(profile),
             engines.is_cold_start(profile),
+            request=request,
+            liked_ids=liked_ids,
         )
         engines.cache_set(key, payload)
         logger.info(
@@ -275,6 +313,48 @@ class ReelRecommendationListView(APIView):
             len(payload["results"]),
         )
         return Response(payload)
+
+
+def _load_reel_features(queryset, cfg):
+    """Read ReelFeatures from the shared cache, warming missing ids from SQL.
+
+    Mirrors the hotel path in ``engines.rank_visible_hotels``. Engagement counts
+    are supplied on the cold-miss query too, otherwise the nightly feature
+    build would never influence the live popularity path.
+    """
+    ids = list(queryset.values_list("id", flat=True))
+    features = features_module.load_reel_features(ids) if ids else {}
+
+    missing = [reel_id for reel_id in ids if reel_id not in features]
+    if missing:
+        from . import training
+
+        engagement = training.build_reel_engagement_map("reel", training.CTR_WINDOW_DAYS)
+        fallback = features_module.reel_features(
+            queryset.filter(id__in=missing),
+            engagement,
+            cfg["RATING_PRIOR"],
+            cfg["RATING_PRIOR_WEIGHT"],
+        )
+        for reel_id, feature in fallback.items():
+            features[reel_id] = feature
+            features_module.store_reel_feature(feature)
+    return features
+
+
+def _newest_first(scored, features):
+    """Legacy ordering: newest video first. Used by the A/B rollback knob."""
+    order = {
+        reel_id: position
+        for position, (reel_id, _) in enumerate(
+            sorted(
+                features.items(),
+                key=lambda item: item[1].created_at or "",
+                reverse=True,
+            )
+        )
+    }
+    return sorted(scored, key=lambda item: order.get(item.reel_id, len(order)))
 
 
 def _inject_newest_first(scored, features, injection_rate=0.15):
@@ -357,5 +437,139 @@ class EventCreateView(APIView):
             len(rows),
             path,
         )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- reel engagement ---------------------------------------------------------
+
+
+def _comment_payload(comment, include_email: bool = False) -> dict:
+    user = comment.user
+    payload = {
+        "id": str(comment.id),
+        "text": comment.text,
+        "created_at": comment.created_at.isoformat(),
+        "author_name": user.get_full_name() or user.username,
+    }
+    if include_email:
+        payload["author_email"] = user.email
+    return payload
+
+
+def _page_link(request, page: int, page_size: int) -> str:
+    params = request.query_params.copy()
+    params["page"] = str(page)
+    params["page_size"] = str(page_size)
+    return request.build_absolute_uri("?" + params.urlencode())
+
+
+def _paginate_comments(request, queryset, include_email: bool = False) -> dict:
+    try:
+        page = int(request.query_params.get("page", 1))
+        page_size = int(request.query_params.get("page_size", 20))
+    except (TypeError, ValueError):
+        raise ValidationError({"page": "Must be an integer."})
+    page = max(1, page)
+    page_size = max(1, min(100, page_size))
+
+    total = queryset.count()
+    start = (page - 1) * page_size
+    rows = list(queryset[start : start + page_size])
+    return {
+        "count": total,
+        "next": _page_link(request, page + 1, page_size) if start + page_size < total else None,
+        "previous": _page_link(request, page - 1, page_size) if page > 1 else None,
+        "results": [_comment_payload(row, include_email) for row in rows],
+    }
+
+
+class ReelLikeView(APIView):
+    """POST/DELETE a like on a reel (identified by its hotel id)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def _reel(self, request, reel_id):
+        return visible_hotel_or_404(reel_id, request.user)
+
+    def post(self, request, reel_id):
+        hotel = self._reel(request, reel_id)
+        ReelLike.objects.get_or_create(user=request.user, hotel=hotel)
+        engines.bump_result_generation()
+        likes = ReelLike.objects.filter(hotel=hotel).count()
+        return Response({"likes": likes})
+
+    def delete(self, request, reel_id):
+        hotel = self._reel(request, reel_id)
+        ReelLike.objects.filter(user=request.user, hotel=hotel).delete()
+        engines.bump_result_generation()
+        likes = ReelLike.objects.filter(hotel=hotel).count()
+        return Response({"likes": likes})
+
+
+class ReelCommentListView(APIView):
+    """List comments newest-first, or post a new one (authenticated)."""
+
+    def get(self, request, reel_id):
+        hotel = visible_hotel_or_404(reel_id, request.user)
+        queryset = ReelComment.objects.filter(hotel=hotel).select_related("user")
+        return Response(_paginate_comments(request, queryset))
+
+    def post(self, request, reel_id):
+        if not request.user.is_authenticated:
+            return Response(
+                {"detail": "Authentication credentials were not provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        hotel = visible_hotel_or_404(reel_id, request.user)
+        text = str(request.data.get("text") or "").strip()
+        if not text or len(text) > 300:
+            raise ValidationError({"text": "Must be 1-300 characters."})
+        comment = ReelComment.objects.create(user=request.user, hotel=hotel, text=text)
+        engines.bump_result_generation()
+        return Response(_comment_payload(comment), status=status.HTTP_201_CREATED)
+
+
+class ReelCommentDetailView(APIView):
+    """Delete your own comment."""
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, reel_id, comment_id):
+        visible_hotel_or_404(reel_id, request.user)
+        deleted, _ = ReelComment.objects.filter(
+            id=comment_id, hotel_id=reel_id, user=request.user
+        ).delete()
+        if not deleted:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        engines.bump_result_generation()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdminReelCommentListView(APIView):
+    """Staff view of comments, including author email."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, reel_id):
+        if not request.user.is_staff:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        visible_hotel_or_404(reel_id, request.user)
+        queryset = ReelComment.objects.filter(hotel_id=reel_id).select_related("user")
+        return Response(_paginate_comments(request, queryset, include_email=True))
+
+
+class AdminReelCommentDetailView(APIView):
+    """Staff deletion of any comment."""
+
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, reel_id, comment_id):
+        if not request.user.is_staff:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        visible_hotel_or_404(reel_id, request.user)
+        deleted, _ = ReelComment.objects.filter(id=comment_id, hotel_id=reel_id).delete()
+        if not deleted:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        engines.bump_result_generation()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

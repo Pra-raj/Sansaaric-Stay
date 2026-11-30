@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Star } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
+import { deleteMyReview, getMyReviews } from "@/lib/api-client";
+import { notifyReviewsChanged } from "@/lib/review-utils";
 import type { Review } from "@/types";
 
 type SortKey = "newest" | "highest" | "lowest";
@@ -94,6 +97,69 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
   const [shown, setShown] = useState(PAGE_SIZE);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [barsReady, setBarsReady] = useState(false);
+  const { status } = useAuth();
+
+  // Track deletions locally so the summary and bars update without a reload.
+  const [removedIds, setRemovedIds] = useState<Set<string>>(() => new Set());
+  const [myReviewIds, setMyReviewIds] = useState<string[]>([]);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const removalTimer = useRef<number | null>(null);
+
+  // Only the logged-in guest's own review ids are loaded, once per session.
+  useEffect(() => {
+    if (status !== "authenticated") return;
+    let alive = true;
+    getMyReviews()
+      .then((rows) => {
+        if (alive) setMyReviewIds(rows.map((row) => row.id));
+      })
+      .catch(() => {
+        if (alive) setMyReviewIds([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [status]);
+
+  useEffect(() => {
+    return () => {
+      if (removalTimer.current !== null) window.clearTimeout(removalTimer.current);
+    };
+  }, []);
+
+  const allReviews = useMemo(
+    () => reviews.filter((review) => !removedIds.has(review.id)),
+    [reviews, removedIds],
+  );
+  const myIds = useMemo(
+    () => (status === "authenticated" ? new Set(myReviewIds) : new Set<string>()),
+    [status, myReviewIds],
+  );
+
+  async function handleDelete(id: string) {
+    setDeletingId(id);
+    setDeleteError("");
+    try {
+      await deleteMyReview(id);
+      setDeletingId(null);
+      setConfirmId(null);
+      setRemovingId(id);
+      notifyReviewsChanged();
+      removalTimer.current = window.setTimeout(() => {
+        setRemovedIds((prev) => new Set(prev).add(id));
+        setRemovingId(null);
+        removalTimer.current = null;
+      }, 220);
+    } catch (err) {
+      setDeletingId(null);
+      setDeleteError(
+        err instanceof Error ? err.message : "Could not delete your review. Please try again.",
+      );
+    }
+  }
 
   // Bars grow from 0 once on mount (reduced-motion users see them instantly).
   useEffect(() => {
@@ -102,22 +168,23 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
   }, []);
 
   const average = useMemo(() => {
-    if (reviews.length === 0) return 0;
-    return reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length;
-  }, [reviews]);
+    if (allReviews.length === 0) return 0;
+    return allReviews.reduce((sum, review) => sum + review.rating, 0) / allReviews.length;
+  }, [allReviews]);
 
   const counts = useMemo(() => {
     const map = new Map<number, number>();
     for (const star of STARS) map.set(star, 0);
-    for (const review of reviews) {
+    for (const review of allReviews) {
       const star = Math.round(review.rating);
       if (map.has(star)) map.set(star, (map.get(star) ?? 0) + 1);
     }
     return map;
-  }, [reviews]);
+  }, [allReviews]);
 
   const visible = useMemo(() => {
-    const list = filter === null ? reviews : reviews.filter((r) => Math.round(r.rating) === filter);
+    const list =
+      filter === null ? allReviews : allReviews.filter((r) => Math.round(r.rating) === filter);
     const sorted = [...list];
     sorted.sort((a, b) => {
       if (sort === "highest" || sort === "lowest") {
@@ -133,7 +200,7 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
       return 0;
     });
     return sorted;
-  }, [reviews, filter, sort]);
+  }, [allReviews, filter, sort]);
 
   const page = visible.slice(0, shown);
 
@@ -154,24 +221,24 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
   return (
     <div
       role="region"
-      aria-label={`Ratings and reviews — ${reviews.length} guest reviews, hotel rating ${rating.toFixed(1)} out of 5`}
+      aria-label={`Ratings and reviews — ${allReviews.length} guest reviews, hotel rating ${rating.toFixed(1)} out of 5`}
       className="space-y-6"
     >
       <div className="grid gap-6 sm:grid-cols-[minmax(0,180px)_1fr] sm:gap-8">
         <div className="flex flex-col items-center justify-center rounded-card border border-border bg-surface p-4 text-center shadow-sm sm:items-start sm:text-left">
           <p className="text-5xl font-semibold tracking-tight tabular-nums">
-            {reviews.length === 0 ? "—" : average.toFixed(1)}
+            {allReviews.length === 0 ? "—" : average.toFixed(1)}
           </p>
           <Stars value={average} className="mt-2" />
           <p className="mt-2 text-xs text-ink-soft">
-            {reviews.length} {reviews.length === 1 ? "review" : "reviews"}
+            {allReviews.length} {allReviews.length === 1 ? "review" : "reviews"}
           </p>
         </div>
 
         <div className="space-y-1">
           {STARS.map((star) => {
             const count = counts.get(star) ?? 0;
-            const pct = reviews.length === 0 ? 0 : (count / reviews.length) * 100;
+            const pct = allReviews.length === 0 ? 0 : (count / allReviews.length) * 100;
             const active = filter === star;
             return (
               <button
@@ -234,7 +301,13 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
         </label>
       </div>
 
-      {reviews.length === 0 ? (
+      {deleteError && (
+        <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+          {deleteError}
+        </p>
+      )}
+
+      {allReviews.length === 0 ? (
         <p className="rounded-card border border-dashed border-border py-10 text-center text-sm text-ink-soft">
           No reviews yet. Reviews appear after guests finish their stay.
         </p>
@@ -250,7 +323,9 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
             return (
               <li
                 key={review.id}
-                className="anim-fade-in rounded-card border border-border bg-surface p-4 shadow-sm"
+                className={`anim-fade-in rounded-card border border-border bg-surface p-4 shadow-sm transition-opacity duration-200 motion-reduce:transition-none ${
+                  removingId === review.id ? "opacity-0" : "opacity-100"
+                }`}
                 style={{ animationDelay: `${Math.min(i, 4) * 60}ms`, animationFillMode: "backwards" }}
               >
                 <div className="flex items-start gap-3">
@@ -300,6 +375,49 @@ export function ReviewsSection({ reviews, rating }: { reviews: Review[]; rating:
                     )}
                   </div>
                 </div>
+
+                {status === "authenticated" && myIds.has(review.id) && (
+                  <div className="mt-3 border-t border-border/60 pt-3">
+                    {confirmId === review.id ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="w-full text-xs text-ink-soft">
+                          Delete this review? You can write a new one later.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(review.id)}
+                          disabled={Boolean(deletingId) || Boolean(removingId)}
+                          className="motion-press rounded-full border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-500/10"
+                        >
+                          {deletingId === review.id ? "Deleting…" : "Yes, delete"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmId(null);
+                            setDeleteError("");
+                          }}
+                          disabled={Boolean(deletingId) || Boolean(removingId)}
+                          className="motion-press rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft transition-colors hover:bg-bg disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmId(review.id);
+                          setDeleteError("");
+                        }}
+                        disabled={Boolean(deletingId) || Boolean(removingId)}
+                        className="motion-press text-xs font-semibold text-ink-soft transition-colors hover:text-red-600 disabled:opacity-50 dark:hover:text-red-400"
+                      >
+                        Delete my review
+                      </button>
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}

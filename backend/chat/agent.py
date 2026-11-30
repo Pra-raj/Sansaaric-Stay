@@ -1136,6 +1136,23 @@ def _plan_prestep(question, history, state, ctx):
                 "check_in", "check_out", "max_price_per_night",
             )
         )
+        # Hotel-page context: the guest clicked "ask about this hotel" on a
+        # property page. Load that stay's details first so the model can answer
+        # any question about it (rates, amenities, description, etc.) without
+        # the guest having to name the property again.
+        if (
+            focused.get("id")
+            and not new_subject
+            and state.get("focused_hotel_from_page")
+        ):
+            state["focused_hotel"] = focused
+            state.pop("focused_hotel_from_page", None)
+            return ("get_hotel_details", {
+                "hotel_id": focused["id"],
+                "check_in": merged.get("check_in"),
+                "check_out": merged.get("check_out"),
+            })
+
         if (
             focused.get("id")
             and not new_subject
@@ -1795,8 +1812,13 @@ def _execute(call, ctx, citations_sink, seen_sources):
     return payload
 
 
-def run_agent(question, history, conversation) -> AgentResult:
-    """Full agent turn. Falls back to the legacy doc-RAG answer on failure."""
+def run_agent(question, history, conversation, hotel_id=None) -> AgentResult:
+    """Full agent turn. Falls back to the legacy doc-RAG answer on failure.
+
+    ``hotel_id`` is set when the guest clicked "ask about this hotel" on a
+    property page. It pre-populates the focused stay so the agent knows which
+    property the guest means, even on the very first message.
+    """
     question = (question or "").strip()
     if not question:
         return AgentResult("Please ask a question.", [], "agent")
@@ -1810,6 +1832,38 @@ def run_agent(question, history, conversation) -> AgentResult:
     state = _load_state(conversation)
     ctx.state = state
     ctx.conversation = conversation
+
+    # Pre-populate the focused stay from the hotel page context. Only applies
+    # when the conversation has no existing focused_hotel (don't override an
+    # in-progress conversation's focus with a new page context).
+    if hotel_id is not None and not state.get("focused_hotel"):
+        try:
+            from hotels.models import Hotel
+            hotel = (
+                Hotel.objects.filter(pk=hotel_id, status="published")
+                .select_related("location")
+                .first()
+            )
+            if hotel:
+                state["focused_hotel"] = {
+                    "id": str(hotel.pk),
+                    "name": hotel.name,
+                    "property_type": hotel.property_type,
+                    "city": (hotel.location.name or "") if hotel.location_id else "",
+                    "min_rate": None,
+                    "currency": "NPR",
+                }
+                state["focused_hotel_from_page"] = True
+                slots = state.setdefault("slots", {})
+                if not slots.get("destination") and hotel.location_id:
+                    slots["destination"] = hotel.location.name or ""
+                if not slots.get("property_type"):
+                    slots["property_type"] = hotel.property_type
+                state["slots"] = slots
+                ctx.state = state
+        except Exception:  # noqa: BLE001 — invalid hotel_id or DB error
+            pass  # proceed without hotel context
+
     try:
         return _run_loop(question, history, ctx, state)
     except Exception:

@@ -48,7 +48,7 @@ export function FilterPanel({
   }
 
   return (
-    <aside className="w-full space-y-6 rounded-card border border-black/5 bg-surface p-5">
+    <aside className="w-full space-y-6 rounded-card border border-border/10 bg-surface p-5">
       <div>
         <h3 className="mb-3 text-sm font-semibold">Location</h3>
         <Input
@@ -108,13 +108,13 @@ export function FilterPanel({
           {propertyTypeOptions.map((type) => (
             <label
               key={type}
-              className="flex items-center gap-2 text-sm text-ink-soft"
+              className="flex cursor-pointer items-center gap-2 text-sm text-ink-soft transition-colors hover:text-brand-600"
             >
               <input
                 type="checkbox"
                 checked={filters.propertyTypes.includes(type)}
                 onChange={() => toggleType(type)}
-                className="h-4 w-4 rounded border-black/20"
+                className="h-4 w-4 rounded border-border"
               />
               {type}
             </label>
@@ -129,6 +129,7 @@ export function FilterPanel({
             <button
               key={r}
               type="button"
+              className="motion-press rounded-full"
               onClick={() =>
                 onChange({
                   ...filters,
@@ -136,9 +137,7 @@ export function FilterPanel({
                 })
               }
             >
-              <Badge
-                tone={filters.minRating === r ? "brand" : "neutral"}
-              >
+              <Badge tone={filters.minRating === r ? "brand" : "neutral"}>
                 {r.toFixed(1)}+
               </Badge>
             </button>
@@ -162,7 +161,7 @@ export function FilterPanel({
               minRating: null,
             })
           }
-          className="text-sm font-semibold text-brand-600 hover:underline"
+          className="motion-press link-underline text-sm font-semibold text-brand-600"
         >
           Clear all filters
         </button>

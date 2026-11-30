@@ -8,13 +8,29 @@ Holds out the last ``--days`` of reel TrackingEvent interactions, ranks all
 visible reels for holdout users, and reports precision@K, recall@K, and NDCG@K
 against a newest-first baseline.
 """
+import math
+from datetime import timedelta
+
 from django.core.management.base import BaseCommand
 from django.utils import timezone
-from datetime import timedelta
 
 from recommendations import engines, features as features_module, training
 from recommendations.models import TrackingEvent
 from api.visibility import visible_hotel_list
+
+
+def _metrics(ranked_ids, heldout, k):
+    """Precision@K, recall@K and NDCG@K for one ranked list."""
+    ranked_ids = list(ranked_ids)[:k]
+    hits = len(set(ranked_ids) & heldout)
+    precision = hits / k
+    recall = hits / len(heldout) if heldout else 0.0
+    dcg = sum(
+        (1.0 if reel_id in heldout else 0.0) / math.log2(i + 2)
+        for i, reel_id in enumerate(ranked_ids)
+    )
+    idcg = sum(1.0 / math.log2(i + 2) for i in range(min(k, len(heldout))))
+    return precision, recall, (dcg / idcg if idcg else 0.0)
 
 
 class Command(BaseCommand):
@@ -84,10 +100,18 @@ class Command(BaseCommand):
             self.stdout.write("No reel features found — nothing to evaluate.")
             return
 
-        # Rank reels for each holdout user.
-        precision_sum = 0.0
-        recall_sum = 0.0
-        ndcg_sum = 0.0
+        # Newest-first baseline, matching the feed this endpoint replaced.
+        baseline_ids = [
+            reel_id
+            for reel_id, _ in sorted(
+                features.items(),
+                key=lambda item: item[1].created_at or "",
+                reverse=True,
+            )
+        ]
+
+        totals = [0.0, 0.0, 0.0]
+        baseline_totals = [0.0, 0.0, 0.0]
         count = 0
 
         for user_id, heldout_items in holdout_users.items():
@@ -96,46 +120,34 @@ class Command(BaseCommand):
             except User.DoesNotExist:
                 continue
 
-            profile = engines.read_profile(user)
+            # Use the same reel profile the live feed uses.
+            profile = engines.read_profile(user, item_type="reel")
             scored = engines.rank_reels(
                 features, profile, cfg=cfg, exclude=set(), user_id=user_id
             )
-
-            ranked_ids = {s.reel_id for s in scored[:k]}
+            ranked_ids = [item.reel_id for item in scored[:k]]
             if not ranked_ids:
                 continue
 
-            # Precision@K: fraction of top-K that are in holdout.
-            hits = len(ranked_ids & heldout_items)
-            precision = hits / k
-            recall = hits / len(heldout_items) if heldout_items else 0.0
-
-            # NDCG@K.
-            dcg = 0.0
-            idcg = 0.0
-            for i, s in enumerate(scored[:k]):
-                rel = 1.0 if s.reel_id in heldout_items else 0.0
-                dcg += rel / __import__("math").log2(i + 2)
-            for i in range(min(k, len(heldout_items))):
-                idcg += 1.0 / __import__("math").log2(i + 2)
-            ndcg = dcg / idcg if idcg > 0 else 0.0
-
-            precision_sum += precision
-            recall_sum += recall
-            ndcg_sum += ndcg
+            ranked_metrics = _metrics(ranked_ids, heldout_items, k)
+            base_metrics = _metrics(baseline_ids, heldout_items, k)
+            totals = [a + b for a, b in zip(totals, ranked_metrics)]
+            baseline_totals = [a + b for a, b in zip(baseline_totals, base_metrics)]
             count += 1
 
         if count == 0:
             self.stdout.write("No users could be evaluated.")
             return
 
-        avg_precision = precision_sum / count
-        avg_recall = recall_sum / count
-        avg_ndcg = ndcg_sum / count
+        avg = [value / count for value in totals]
+        base_avg = [value / count for value in baseline_totals]
+
+        def lift(value, baseline):
+            return "n/a" if baseline == 0 else f"{(value / baseline - 1) * 100:+.1f}%"
 
         self.stdout.write(
             f"Reel offline eval (K={k}, holdout={days}d, users={count}):\n"
-            f"  Precision@{k}: {avg_precision:.4f}\n"
-            f"  Recall@{k}:    {avg_recall:.4f}\n"
-            f"  NDCG@{k}:      {avg_ndcg:.4f}"
+            f"  Precision@{k}: {avg[0]:.4f} (newest-first {base_avg[0]:.4f}, lift {lift(avg[0], base_avg[0])})\n"
+            f"  Recall@{k}:    {avg[1]:.4f} (newest-first {base_avg[1]:.4f}, lift {lift(avg[1], base_avg[1])})\n"
+            f"  NDCG@{k}:      {avg[2]:.4f} (newest-first {base_avg[2]:.4f}, lift {lift(avg[2], base_avg[2])})"
         )

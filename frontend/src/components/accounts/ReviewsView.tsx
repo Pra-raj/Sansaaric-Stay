@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AccountSidebar } from "./AccountSidebar";
 import { useAuth } from "@/lib/auth-context";
 import { useAuthModal } from "@/lib/auth-modal-context";
 import { Button } from "../ui/Button";
-import { getMyBookings, getMyReviews, type MyReview } from "@/lib/api-client";
+import { Skeleton } from "../ui/Skeleton";
+import { deleteMyReview, getMyBookings, getMyReviews, type MyReview } from "@/lib/api-client";
 import { ReviewForm } from "../reviews/ReviewForm";
-import { canReview, onlyMine } from "@/lib/review-utils";
+import { canReview, notifyReviewsChanged, onlyMine } from "@/lib/review-utils";
 import type { Booking } from "@/types";
 
 function StarRow({ rating }: { rating: number }) {
@@ -23,15 +24,21 @@ function StarRow({ rating }: { rating: number }) {
 }
 
 export function ReviewsView() {
-  const { isLoggedIn, user } = useAuth();
+  const { status, user } = useAuth();
   const { openLogin } = useAuthModal();
   const [reviews, setReviews] = useState<MyReview[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const removalTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (status !== "authenticated") return;
     let alive = true;
     Promise.all([getMyReviews().catch(() => []), getMyBookings().catch(() => [])]).then(
       ([r, b]) => {
@@ -44,9 +51,54 @@ export function ReviewsView() {
     return () => {
       alive = false;
     };
-  }, [isLoggedIn]);
+  }, [status]);
 
-  if (!isLoggedIn || !user) {
+  useEffect(() => {
+    return () => {
+      if (removalTimer.current !== null) window.clearTimeout(removalTimer.current);
+    };
+  }, []);
+
+  async function handleDelete(id: string) {
+    setDeletingId(id);
+    setDeleteError("");
+    setNotice("");
+    try {
+      await deleteMyReview(id);
+      setDeletingId(null);
+      setConfirmId(null);
+      setRemovingId(id);
+      setNotice("Review deleted. You can write a new one later.");
+      notifyReviewsChanged();
+      removalTimer.current = window.setTimeout(() => {
+        setReviews((prev) => prev.filter((review) => review.id !== id));
+        setRemovingId(null);
+        removalTimer.current = null;
+      }, 220);
+    } catch (err) {
+      setDeletingId(null);
+      setDeleteError(
+        err instanceof Error ? err.message : "Could not delete your review. Please try again.",
+      );
+    }
+  }
+
+  if (status === "loading") {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-8">
+        <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
+          <Skeleton className="h-48 rounded-card" />
+          <div className="space-y-4">
+            <Skeleton className="h-8 w-48" />
+            <Skeleton className="h-24 rounded-card" />
+            <Skeleton className="h-24 rounded-card" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === "anonymous" || !user) {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">
@@ -104,6 +156,7 @@ export function ReviewsView() {
                         onSaved={(r) => {
                           setReviews((prev) => [r, ...prev]);
                           setOpenId(null);
+                          notifyReviewsChanged();
                         }}
                       />
                     )}
@@ -130,6 +183,17 @@ export function ReviewsView() {
             </div>
           </div>
 
+          {notice && (
+            <p role="status" className="mb-3 text-xs font-medium text-brand-600">
+              {notice}
+            </p>
+          )}
+          {deleteError && (
+            <p role="alert" className="mb-3 text-xs font-medium text-red-600 dark:text-red-400">
+              {deleteError}
+            </p>
+          )}
+
           {loading ? (
             <p className="py-12 text-center text-sm text-ink-soft">Loading...</p>
           ) : myReviews.length === 0 ? (
@@ -141,11 +205,55 @@ export function ReviewsView() {
               {myReviews.map((review) => (
                 <div
                   key={review.id}
-                  className="anim-fade-in rounded-card border border-border bg-surface p-5 shadow-sm"
+                  className={`anim-fade-in rounded-card border border-border bg-surface p-5 shadow-sm transition-opacity duration-200 motion-reduce:transition-none ${
+                    removingId === review.id ? "opacity-0" : "opacity-100"
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <StarRow rating={review.rating} />
-                    <span className="text-xs text-ink-soft">{hotelOf(review.bookingId)}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-ink-soft">{hotelOf(review.bookingId)}</span>
+                      {confirmId === review.id ? (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <p className="w-full text-xs text-ink-soft">
+                            Delete this review? You can write a new one later.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(review.id)}
+                            disabled={Boolean(deletingId) || Boolean(removingId)}
+                            className="motion-press rounded-full border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:border-red-500/40 dark:text-red-400 dark:hover:bg-red-500/10"
+                          >
+                            {deletingId === review.id ? "Deleting…" : "Yes, delete"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmId(null);
+                              setDeleteError("");
+                            }}
+                            disabled={Boolean(deletingId) || Boolean(removingId)}
+                            className="motion-press rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft transition-colors hover:bg-bg disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmId(review.id);
+                            setDeleteError("");
+                            setNotice("");
+                          }}
+                          disabled={Boolean(deletingId) || Boolean(removingId)}
+                          aria-label={`Delete your review for ${hotelOf(review.bookingId)}`}
+                          className="motion-press rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-ink-soft transition-colors hover:border-red-300 hover:text-red-600 disabled:opacity-50 dark:hover:border-red-500/40 dark:hover:text-red-400"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {review.comment && (
                     <p className="mt-3 text-sm leading-relaxed">{review.comment}</p>

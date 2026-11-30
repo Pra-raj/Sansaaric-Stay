@@ -6,6 +6,7 @@ import {
   Building2,
   CalendarCheck,
   FileText,
+  Film,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -26,6 +27,7 @@ const groups = [
     label: "Manage",
     items: [
       { name: "Hotels", href: "/admin/hotels", icon: Building2 },
+      { name: "Reels", href: "/admin/reels", icon: Film },
       { name: "Bookings", href: "/admin/bookings", icon: CalendarCheck },
       { name: "Revenue", href: "/admin/revenue", icon: TrendingUp },
     ],

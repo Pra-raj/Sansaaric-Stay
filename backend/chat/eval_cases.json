@@ -1,0 +1,82 @@
+[
+  {
+    "id": "rag-001",
+    "question": "What time is checkout?",
+    "intent": "rag",
+    "expected_sources": ["house-rules.txt", "faq.txt"],
+    "expected_phrases": ["11", "checkout", "check-out"],
+    "description": "FAQ: checkout time from house rules"
+  },
+  {
+    "id": "rag-002",
+    "question": "Do you need a deposit to book?",
+    "intent": "rag",
+    "expected_sources": ["booking-policy.txt", "faq.txt"],
+    "expected_phrases": ["deposit"],
+    "description": "FAQ: deposit requirement"
+  },
+  {
+    "id": "rag-003",
+    "question": "What is your cancellation policy?",
+    "intent": "rag",
+    "expected_sources": ["cancellation.txt", "booking-policy.txt"],
+    "expected_phrases": ["cancel", "refund"],
+    "description": "FAQ: cancellation and refund"
+  },
+  {
+    "id": "rag-004",
+    "question": "Is breakfast included at Sunrise Lodge?",
+    "intent": "rag",
+    "expected_sources": ["amenities.txt", "property-descriptions.txt"],
+    "expected_phrases": ["breakfast", "Sunrise Lodge"],
+    "description": "Property-specific amenity question"
+  },
+  {
+    "id": "rag-005",
+    "question": "Do you arrange flights to Pokhara?",
+    "intent": "out_of_scope",
+    "expected_sources": [],
+    "expected_phrases": ["I can only help"],
+    "description": "Out-of-scope: flights"
+  },
+  {
+    "id": "rag-006",
+    "question": "hi",
+    "intent": "greeting",
+    "expected_sources": [],
+    "expected_phrases": ["Hi", "Sansaaric"],
+    "description": "Pure greeting — canned reply"
+  },
+  {
+    "id": "rag-007",
+    "question": "thank you so much",
+    "intent": "thanks",
+    "expected_sources": [],
+    "expected_phrases": ["welcome"],
+    "description": "Pure thanks — canned reply"
+  },
+  {
+    "id": "rag-008",
+    "question": "I want to book a night at Sunrise Lodge",
+    "intent": "rag",
+    "expected_sources": ["booking-policy.txt"],
+    "expected_phrases": ["book", "Sunrise Lodge"],
+    "description": "Booking intent — falls through to RAG/agent"
+  },
+  {
+    "id": "rag-009",
+    "question": "Where is Lakeside Haven Resort located?",
+    "intent": "rag",
+    "expected_sources": ["property-descriptions.txt"],
+    "expected_phrases": ["Lakeside Haven", "Pokhara"],
+    "description": "Property location query"
+  },
+  {
+    "id": "rag-010",
+    "question": "how do you work",
+    "intent": "identity",
+    "expected_sources": [],
+    "expected_phrases": ["Sansaaric Stay", "assistant"],
+    "description": "Identity question — canned reply"
+  }
+]

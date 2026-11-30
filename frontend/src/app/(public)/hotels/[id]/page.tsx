@@ -6,9 +6,12 @@ import { HotelBookingAside } from "@/components/booking/HotelBookingAside";
 import { getHotelById, getHotelMedia, getHotelReviews } from "@/lib/api-client";
 import { getSeedMedia, type HotelMedia } from "@/lib/seed-media";
 import { isMockAllowed } from "@/lib/admin-security";
+import { guestPriceLabel } from "@/lib/hotel-price";
 import { HotelReviewPrompt } from "@/components/hotel/HotelReviewPrompt";
+import { HotelViewTracker } from "@/components/hotel/HotelViewTracker";
 import { HotelGallery } from "@/components/hotel/HotelGallery";
 import { ReviewsSection } from "@/components/hotel/ReviewsSection";
+import { Reveal } from "@/components/ui/Reveal";
 import type { Hotel, HotelMediaApi, Review } from "@/types";
 
 export async function generateMetadata({
@@ -82,11 +85,12 @@ export default async function HotelDetailPage({
     description: hotel.description,
     address: hotel.location,
     starRating: { "@type": "Rating", ratingValue: hotel.rating },
-    priceRange: `NPR ${hotel.startingPrice}`,
+    priceRange: guestPriceLabel(hotel.startingPrice),
   };
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
+      <HotelViewTracker hotelId={hotel.id} />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -96,16 +100,18 @@ export default async function HotelDetailPage({
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
         {/* Left: photo/video gallery + info */}
         <div className="space-y-6">
-          {media ? (
-            <HotelGallery media={media} name={hotel.name} />
-          ) : (
-            <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border bg-bg text-ink-soft">
-              <ImageOff aria-hidden className="size-6" />
-              <p className="text-sm">No photos yet</p>
-            </div>
-          )}
+          <Reveal>
+            {media ? (
+              <HotelGallery media={media} name={hotel.name} />
+            ) : (
+              <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border bg-bg text-ink-soft">
+                <ImageOff aria-hidden className="size-6" />
+                <p className="text-sm">No photos yet</p>
+              </div>
+            )}
+          </Reveal>
 
-          <div>
+          <Reveal delay={80}>
             <h1 className="text-2xl font-bold">{hotel.name}</h1>
             <p className="mt-1 text-ink-soft">
               {hotel.location} · ★ {hotel.rating.toFixed(1)}
@@ -120,20 +126,20 @@ export default async function HotelDetailPage({
             <p className="mt-4 text-sm leading-relaxed text-ink-soft">
               {hotel.description}
             </p>
-          </div>
+          </Reveal>
 
           {hotel.amenities.length > 0 && (
-            <div>
+            <Reveal delay={140}>
               <h2 className="mb-2 font-semibold">Amenities</h2>
               <ul className="grid grid-cols-2 gap-2 text-sm text-ink-soft sm:grid-cols-3">
                 {hotel.amenities.map((amenity) => (
                   <li key={amenity}>· {amenity}</li>
                 ))}
               </ul>
-            </div>
+            </Reveal>
           )}
 
-          <div>
+          <Reveal delay={200}>
             <h2 className="mb-3 font-semibold">Reviews</h2>
             <HotelReviewPrompt hotelName={hotel.name} />
             {reviewsFailed ? (
@@ -143,7 +149,7 @@ export default async function HotelDetailPage({
             ) : (
               <ReviewsSection reviews={reviews} rating={hotel.rating} />
             )}
-          </div>
+          </Reveal>
         </div>
 
         <HotelBookingAside hotel={hotel} />

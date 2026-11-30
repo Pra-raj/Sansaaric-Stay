@@ -28,7 +28,7 @@ const links = [
 // Header section
 function TopNav() {
   const { openLogin, openSignup } = useAuthModal();
-  const { isLoggedIn, isLoading, user, logOut } = useAuth();
+  const { isLoggedIn, isLoading, isAdmin, user, logOut } = useAuth();
   const router = useRouter();
   const [query, setQuery] = useState("");
 
@@ -79,12 +79,23 @@ function TopNav() {
 
         <div className="hidden shrink-0 items-center gap-3 lg:flex">
           {isLoading ? (
-            <div className="h-9 w-24" aria-hidden />
+            <div
+              className="size-9 rounded-full bg-ink/10"
+              aria-hidden
+            />
           ) : isLoggedIn && user ? (
             <>
               <Link href="/account" aria-label={`Your account, ${user.name}`}>
                 <Avatar user={user} size={36} />
               </Link>
+              {isAdmin && (
+                <Link
+                  href="/admin"
+                  className="text-sm font-medium text-ink-soft hover:text-link"
+                >
+                  Admin panel
+                </Link>
+              )}
               <Button variant="ghost" onClick={handleLogOut}>
                 Log out
               </Button>

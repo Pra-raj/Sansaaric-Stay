@@ -203,6 +203,10 @@ def _parse_chat_body(request):
     if conversation_id not in (None, ""):
         if not str(conversation_id).isdigit() or int(conversation_id) <= 0:
             return None, {"error": "conversation_id must be a positive integer."}
+    hotel_id = body.get("hotel_id")
+    if hotel_id not in (None, ""):
+        if not str(hotel_id).isdigit() or int(hotel_id) <= 0:
+            return None, {"error": "hotel_id must be a positive integer."}
     return {
         "message": message,
         "conversation_id": body.get("conversation_id"),
@@ -210,6 +214,7 @@ def _parse_chat_body(request):
         "name": (body.get("name") or "").strip()[:255],
         "email": (body.get("email") or "").strip()[:254],
         "phone": (body.get("phone") or "").strip()[:32],
+        "hotel_id": int(hotel_id) if hotel_id not in (None, "") else None,
     }, None
 
 
@@ -450,7 +455,10 @@ def api_chat(request):
             # knowledge-base retrieval in one loop. Not cached — the answer can
             # quote live rates, and a stale cached price is worse than an
             # extra LLM call (§3.7).
-            result = run_agent(payload["message"], history, conversation)
+            result = run_agent(
+                payload["message"], history, conversation,
+                hotel_id=payload.get("hotel_id"),
+            )
             answer, citations, mode = result.answer, result.citations, result.path
         else:
             # Legacy doc-RAG (kill switch / tool-provider failure). Unchanged
@@ -584,7 +592,10 @@ def api_chat_stream(request):
                 # mirroring today's profile (retrieve() already blocks the
                 # generator before the first token). The final answer is then
                 # emitted through the unchanged token/done frame contract.
-                result = run_agent(question, history, conversation)
+                result = run_agent(
+                    question, history, conversation,
+                    hotel_id=payload.get("hotel_id"),
+                )
                 answer = guard_answer(result.answer)
                 citations = result.citations
                 for text in agent.chunk_for_sse(answer):

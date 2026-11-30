@@ -22,10 +22,10 @@ const steps = [
 /** Three numbered steps joined by a line on wider screens. */
 export function HowItWorks() {
   return (
-    <section className="bg-brand-50 py-16 sm:py-20 dark:bg-[#151a13]">
+    <section className="bg-brand-50 py-16 sm:py-20">
       <div className="mx-auto max-w-6xl px-4">
         <Reveal className="max-w-2xl">
-          <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-[#e86f51]">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-coral-600 dark:text-coral-500">
             How it works
           </p>
           <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">
@@ -46,10 +46,10 @@ export function HowItWorks() {
                   key={step.title}
                   as="li"
                   delay={i * 110}
-                  className="rounded-card border border-border bg-surface p-5 shadow-sm"
+                  className="motion-lift rounded-card border border-border bg-surface p-5 shadow-sm"
                 >
                   <div className="flex items-center gap-3">
-                    <span className="flex size-10 items-center justify-center rounded-full bg-brand-500 text-sm font-bold text-white">
+                    <span className="flex size-10 items-center justify-center rounded-full bg-brand-600 text-sm font-bold text-on-brand">
                       {i + 1}
                     </span>
                     <span className="flex size-10 items-center justify-center rounded-full bg-brand-50 text-brand-600 dark:bg-brand-500/15">

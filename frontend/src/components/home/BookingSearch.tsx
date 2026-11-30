@@ -60,7 +60,7 @@ function BookingSearch() {
       </label>
       <button
         type="submit"
-        className="flex min-h-16 items-center justify-center gap-2 rounded-4xl bg-brand-600 px-7 text-sm font-semibold text-white transition-colors hover:bg-brand-700"
+        className="motion-press motion-shimmer flex min-h-16 items-center justify-center gap-2 rounded-4xl bg-brand-600 px-7 text-sm font-semibold text-on-brand transition-colors hover:bg-brand-700"
       >
         <Search className="h-5 w-5" aria-hidden="true" />
         Search

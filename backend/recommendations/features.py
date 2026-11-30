@@ -3,8 +3,8 @@
 Everything the recommender needs about a hotel is pulled in a single query and
 folded into a frozen :class:`HotelFeatures` record, so scoring is pure
 arithmetic over plain numbers with no further database round-trips. Results are
-cached in Redis (``reco:feat:hotel``) and rebuilt nightly by the worker; the
-request path may also warm the cache on a cold miss.
+cached in Django's shared cache (``reco:feat:hotel``) and rebuilt nightly by the
+worker; the request path may also warm the cache on a cold miss.
 
 Two details are load-bearing (ideas retained from the engine this replaces):
 
@@ -14,12 +14,12 @@ Two details are load-bearing (ideas retained from the engine this replaces):
 * The rating is **Bayesian**, shrunk toward a prior so a single 5-star review
   never outranks a 4.6-star hotel with 200 reviews.
 """
-import json
 import math
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.db.models import Avg, Count, Max, Min
 
 EARTH_RADIUS_KM = 6371.0088
@@ -233,53 +233,65 @@ def reel_features(
     return features
 
 
-# --- Redis-backed feature cache ---------------------------------------------
+# --- shared-cache feature store ----------------------------------------------
 
 FEATURE_KEY = "reco:feat:hotel"
 REEL_FEATURE_KEY = "reco:feat:reel"
 
 
-def save_features(client, features: dict[int, HotelFeatures]) -> None:
-    """Push the feature map into one Redis hash (field = hotel id).
-
-    The whole map is rewritten every run — with a small catalog this is a single
-    command and removes all staleness bookkeeping. Values are plain JSON.
-    """
-    if client is None or not features:
-        return
-    mapping = {
-        str(feature.hotel_id): json.dumps(asdict(feature), separators=(",", ":"))
-        for feature in features.values()
-    }
-    client.delete(FEATURE_KEY)
-    client.hset(FEATURE_KEY, mapping=mapping)
+def save_features(features: dict[int, HotelFeatures]) -> None:
+    """Store the whole feature map as one cache value."""
+    cache.set(
+        FEATURE_KEY,
+        {feature.hotel_id: asdict(feature) for feature in features.values()},
+        None,
+    )
 
 
-def load_features(client, ids) -> dict[int, HotelFeatures]:
+def store_hotel_feature(feature: HotelFeatures) -> None:
+    """Merge one freshly computed hotel into the cached feature map."""
+    stored = cache.get(FEATURE_KEY) or {}
+    stored[feature.hotel_id] = asdict(feature)
+    cache.set(FEATURE_KEY, stored, None)
+
+
+def load_features(ids) -> dict[int, HotelFeatures]:
     """Read the requested hotel feature records back out; missing ids stay absent."""
-    if client is None or not ids:
+    if not ids:
         return {}
-    fields = [str(item) for item in ids]
-    rows = client.hmget(FEATURE_KEY, fields)
-    return {int(field): HotelFeatures(**json.loads(raw)) for field, raw in zip(fields, rows) if raw}
-
-
-def save_reel_features(client, features: dict[int, ReelFeatures]) -> None:
-    """Push the reel feature map into one Redis hash (field = reel id)."""
-    if client is None or not features:
-        return
-    mapping = {
-        str(feature.reel_id): json.dumps(asdict(feature), separators=(",", ":"))
-        for feature in features.values()
+    stored = cache.get(FEATURE_KEY) or {}
+    wanted = set(ids)
+    return {
+        int(key): HotelFeatures(**value)
+        for key, value in stored.items()
+        if int(key) in wanted
     }
-    client.delete(REEL_FEATURE_KEY)
-    client.hset(REEL_FEATURE_KEY, mapping=mapping)
 
 
-def load_reel_features(client, ids) -> dict[int, ReelFeatures]:
+def save_reel_features(features: dict[int, ReelFeatures]) -> None:
+    """Store the whole reel feature map as one cache value."""
+    cache.set(
+        REEL_FEATURE_KEY,
+        {feature.reel_id: asdict(feature) for feature in features.values()},
+        None,
+    )
+
+
+def store_reel_feature(feature: ReelFeatures) -> None:
+    """Merge one freshly computed reel into the cached feature map."""
+    stored = cache.get(REEL_FEATURE_KEY) or {}
+    stored[feature.reel_id] = asdict(feature)
+    cache.set(REEL_FEATURE_KEY, stored, None)
+
+
+def load_reel_features(ids) -> dict[int, ReelFeatures]:
     """Read the requested reel feature records back out; missing ids stay absent."""
-    if client is None or not ids:
+    if not ids:
         return {}
-    fields = [str(item) for item in ids]
-    rows = client.hmget(REEL_FEATURE_KEY, fields)
-    return {int(field): ReelFeatures(**json.loads(raw)) for field, raw in zip(fields, rows) if raw}
+    stored = cache.get(REEL_FEATURE_KEY) or {}
+    wanted = set(ids)
+    return {
+        int(key): ReelFeatures(**value)
+        for key, value in stored.items()
+        if int(key) in wanted
+    }

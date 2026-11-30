@@ -13,6 +13,7 @@ import { useIdleLogout } from "./useIdleLogout";
 const segmentLabels: Record<string, string> = {
   hotels: "Hotels",
   new: "Add hotel",
+  reels: "Reels",
   bookings: "Bookings",
   revenue: "Revenue",
   inbox: "Inbox",
@@ -81,7 +82,7 @@ function Frame({ children }: { children: ReactNode }) {
           <button
             aria-label="Close menu"
             onClick={() => setDrawer(false)}
-            className="absolute inset-0 bg-black/40"
+            className="absolute inset-0 bg-overlay/40"
           />
           <aside
             role="dialog"
@@ -113,14 +114,16 @@ function Frame({ children }: { children: ReactNode }) {
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Link
               href="/"
-              className="hidden items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium text-ink-soft hover:bg-bg hover:text-ink sm:flex"
+              aria-label="View site"
+              className="flex items-center gap-1.5 rounded-lg px-2 py-2 text-sm font-medium text-ink-soft hover:bg-bg hover:text-ink sm:px-3"
             >
-              View site <ExternalLink aria-hidden className="size-3.5" />
+              <span className="hidden sm:inline">View site</span>
+              <ExternalLink aria-hidden className="size-3.5" />
             </Link>
             <ThemeToggle />
           </div>
         </header>
-        <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</main>
+        <main className="anim-fade-in mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</main>
       </div>
     </div>
   );

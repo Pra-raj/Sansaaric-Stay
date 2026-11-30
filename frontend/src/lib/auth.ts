@@ -41,7 +41,8 @@ interface MePayload {
 }
 
 function initials(name: string): string {
-  return name.trim().charAt(0).toUpperCase() || "?";
+  // The caller passes full_name, falling back to the email address.
+  return name.trim().charAt(0).toUpperCase() || "S";
 }
 
 /** DRF sends {detail} or {field: ["msg"]}; the auth views send {error, detail}. */

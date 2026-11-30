@@ -97,6 +97,10 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+# Default auto-increment primary key type.
+# https://docs.djangoproject.com/en/6.1/ref/settings/#default-auto-field
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
 
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
@@ -244,7 +248,7 @@ LOGGING = {
             'level': LOG_LEVEL,
             'propagate': False,
         },
-        'chat.request': {
+        'sansaaric.request': {
             'handlers': ['console'],
             'level': 'INFO',
             'propagate': False,
@@ -408,4 +412,15 @@ RECOMMENDATIONS = {
     "REEL_RECENCY_HALF_LIFE_DAYS": 365.0,
     # Default page size for /api/reels.
     "REEL_DEFAULT_LIMIT": 20,
+}
+
+
+# Shared cache for ranking aggregates, profiles and result pages.
+# DatabaseCache keeps web and reco-worker processes in sync without Redis;
+# the table is created by `manage.py createcachetable` at startup.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+        "LOCATION": "reco_cache",
+    }
 }

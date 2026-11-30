@@ -1,8 +1,6 @@
-import type { Metadata } from "next";
-import { ReelsAdminView } from "@/components/admin/ReelsAdminView";
+import { redirect } from "next/navigation";
 
-export const metadata: Metadata = { title: "Reels" };
-
+// Old URL kept for bookmarks; the page now lives at /admin/explore.
 export default function AdminReelsPage() {
-  return <ReelsAdminView />;
+  redirect("/admin/explore");
 }

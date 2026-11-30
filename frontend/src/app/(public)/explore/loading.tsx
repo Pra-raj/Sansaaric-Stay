@@ -1,6 +1,6 @@
 import { Skeleton } from "@/components/ui/Skeleton";
 
-export default function ReelsLoading() {
+export default function ExploreLoading() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-6">
       <div className="mb-5 space-y-2">

@@ -10,8 +10,8 @@ const columns = [
         href: "/search",
       },
       {
-        label: "Reels",
-        href: "/reels",
+        label: "Explore",
+        href: "/explore",
       },
       {
         label: "My Bookings",

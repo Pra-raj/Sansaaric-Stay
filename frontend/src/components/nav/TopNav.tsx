@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { useState } from "react";
-import { Search } from "lucide-react";
+import { Compass, Search } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Avatar } from "../ui/Avatar";
 import { useAuthModal } from "@/lib/auth-modal-context";
@@ -20,6 +20,10 @@ const links = [
     label: "Search",
   },
   {
+    href: "/explore",
+    label: "Explore",
+  },
+  {
     href: "/account",
     label: "Bookings",
   },
@@ -30,6 +34,7 @@ function TopNav() {
   const { openLogin, openSignup } = useAuthModal();
   const { isLoggedIn, isLoading, isAdmin, user, logOut } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const [query, setQuery] = useState("");
 
   // Client-side navigation: the page (and the login state) is not reloaded.
@@ -70,11 +75,22 @@ function TopNav() {
         </form>
 
         <nav className="hidden items-center gap-6 text-sm font-medium text-ink-soft lg:flex">
-          {links.map((l) => (
-            <Link key={l.href} href={l.href} className="hover:text-link">
-              {l.label}
-            </Link>
-          ))}
+          {links.map((l) => {
+            const active = l.href === "/explore" && pathname.startsWith("/explore");
+            return (
+              <Link
+                key={l.href}
+                href={l.href}
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex items-center gap-1.5 hover:text-link ${
+                  active ? "text-brand-700 underline underline-offset-4" : ""
+                }`}
+              >
+                {l.href === "/explore" && <Compass aria-hidden className="size-4" />}
+                {l.label}
+              </Link>
+            );
+          })}
         </nav>
 
         <div className="hidden shrink-0 items-center gap-3 lg:flex">

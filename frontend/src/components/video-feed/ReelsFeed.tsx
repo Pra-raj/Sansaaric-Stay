@@ -234,7 +234,7 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
             <section
               key={reel.id}
               data-reel-id={reel.id}
-              aria-label={reel.hotelName ? `Reel from ${reel.hotelName}` : "Stay reel"}
+              aria-label={reel.hotelName ? `Video from ${reel.hotelName}` : "Stay video"}
               onClick={(event) => {
                 // Tapping the video toggles sound; buttons and links keep their job.
                 if ((event.target as HTMLElement).closest("a,button")) return;
@@ -283,8 +283,8 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
                       aria-pressed={Boolean(reel.likedByMe)}
                       aria-label={
                         reel.likedByMe
-                          ? `Unlike this reel${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
-                          : `Like this reel${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
+                          ? `Unlike this video${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
+                          : `Like this video${reel.likes !== undefined ? `, ${reel.likes} likes` : ""}`
                       }
                       className="flex flex-col items-center gap-0.5 text-white"
                     >

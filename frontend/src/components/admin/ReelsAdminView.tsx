@@ -329,7 +329,7 @@ function VideoUploadModal({
   );
 }
 
-/** One card in the reels grid. */
+/** One card in the explore grid. */
 function ReelCard({
   row,
   busy,
@@ -464,7 +464,7 @@ function ReelCard({
             Open hotel
           </Link>
           <Link
-            href="/reels"
+            href="/explore"
             className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink-soft hover:bg-bg hover:text-ink"
           >
             <ExternalLink aria-hidden className="size-3.5" />
@@ -476,7 +476,7 @@ function ReelCard({
   );
 }
 
-/** Admin: every hotel's video (a reel is a hotel's video) in one place. */
+/** Admin: every hotel's video in one place. */
 export function ReelsAdminView() {
   const [rows, setRows] = useState<AdminReelRow[] | null>(null);
   const [error, setError] = useState("");
@@ -504,7 +504,7 @@ export function ReelsAdminView() {
       .catch((err) => {
         if (cancelled) return;
         if (isReelsFeatureUnavailable(err)) setUnavailable(true);
-        else setError("Couldn't load reels. Try again.");
+        else setError("Couldn't load videos. Try again.");
       });
     return () => {
       cancelled = true;
@@ -593,8 +593,8 @@ export function ReelsAdminView() {
   return (
     <div>
       <PageHeader
-        title="Reels"
-        description="A reel is a hotel's video. Upload, replace or remove videos in one place."
+        title="Explore"
+        description="Every hotel's video in one place. Upload, replace or remove videos."
         actions={
           <button
             type="button"
@@ -610,7 +610,7 @@ export function ReelsAdminView() {
 
       {unavailable ? (
         <p className="rounded-card border border-dashed border-border py-14 text-center text-sm text-ink-soft">
-          Reels are not available yet. Please try again later.
+          Explore videos are not available yet. Please try again later.
         </p>
       ) : error ? (
         <div className="rounded-card border border-dashed border-border py-14 text-center">
@@ -652,7 +652,7 @@ export function ReelsAdminView() {
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <input
               type="search"
-              aria-label="Search reels"
+              aria-label="Search videos"
               placeholder="Search hotel or caption"
               maxLength={100}
               value={query}
@@ -698,7 +698,7 @@ export function ReelsAdminView() {
             </p>
           ) : visible.length === 0 ? (
             <p className="rounded-card border border-dashed border-border py-14 text-center text-sm text-ink-soft">
-              No reels match these filters.
+              No videos match these filters.
             </p>
           ) : (
             <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

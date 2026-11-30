@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import type { Destination } from "@/types";
 import { getDestinationImage } from "@/lib/seed-media";
+import { isMockAllowed } from "@/lib/admin-security";
 
 const GRADIENTS = [
   "from-emerald-500 to-teal-700",
@@ -14,7 +15,7 @@ const GRADIENTS = [
 ];
 
 export default function DestinationCard({ destination }: { destination: Destination }) {
-  const photo = getDestinationImage(destination.name);
+  const photo = isMockAllowed() ? getDestinationImage(destination.name) : null;
   const [failed, setFailed] = useState(false);
   const gradient = GRADIENTS[destination.name.length % GRADIENTS.length];
 

@@ -1,67 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { getHotelMedia } from "@/lib/api-client";
-import { isMockAllowed } from "@/lib/admin-security";
+import { HotelCoverImage } from "@/components/hotel/HotelCoverImage";
 import {
   formatHotelPrice,
   guestPriceLabel,
   hasHotelPrice,
 } from "@/lib/hotel-price";
-import { getSeedMedia } from "@/lib/seed-media";
 import type { BookingDraft } from "@/types";
 
 export default function BookingSummary({ draft }: { draft: BookingDraft }) {
-  const [hotelPhoto, setHotelPhoto] = useState<{
-    hotelId: string;
-    url: string | null;
-  } | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    getHotelMedia(draft.hotelId)
-      .then((media) => {
-        if (alive) {
-          setHotelPhoto({
-            hotelId: draft.hotelId,
-            url: media?.photos[0]?.url ?? null,
-          });
-        }
-      })
-      .catch(() => {
-        if (alive) setHotelPhoto({ hotelId: draft.hotelId, url: null });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [draft.hotelId]);
-
-  const photoUrl = hotelPhoto?.hotelId === draft.hotelId ? hotelPhoto.url : null;
-  const seed =
-    !photoUrl && isMockAllowed() ? getSeedMedia(draft.hotelName) : null;
-  const imageUrl = photoUrl ?? seed?.images[0] ?? null;
   const priced = hasHotelPrice(draft.pricePerNight);
 
   return (
     <div className="h-fit space-y-4 rounded-card border border-black/5 bg-surface p-5 md:sticky md:top-24">
-      {imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={imageUrl}
-          alt={draft.hotelName}
-          className="h-24 w-full rounded-lg object-cover"
-        />
-      ) : (
-        <div
-          aria-label={draft.hotelName}
-          className="flex h-24 items-center justify-center rounded-lg bg-brand-100 text-xl font-semibold text-brand-600"
-        >
-          <span aria-hidden="true">
-            {draft.hotelName.charAt(0).toUpperCase()}
-          </span>
-          <span className="sr-only">{draft.hotelName}</span>
-        </div>
-      )}
+      <HotelCoverImage
+        hotel={{ id: draft.hotelId, name: draft.hotelName }}
+        className="h-24 w-full rounded-lg"
+        sizes="(max-width: 768px) 100vw, 20rem"
+      />
       <div>
         <h3 className="font-semibold">{draft.hotelName}</h3>
       </div>

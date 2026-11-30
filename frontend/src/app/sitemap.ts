@@ -4,7 +4,7 @@ import { getHotels } from "@/lib/api-client";
 const BASE_URL = "https://sansaaric.example.com";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const staticRoutes = ["", "/search", "/about", "/contact"].map((path) => ({
+  const staticRoutes = ["", "/search", "/explore", "/about", "/contact"].map((path) => ({
     url: `${BASE_URL}${path}`,
     lastModified: new Date(),
   }));

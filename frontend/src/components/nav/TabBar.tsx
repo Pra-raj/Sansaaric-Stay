@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Film, MessageCircle } from "lucide-react";
+import { Compass, MessageCircle } from "lucide-react";
 import { useChat } from "@/lib/chat-context";
 import { ThemeToggle } from "../ui/ThemeToggle";
 import {
@@ -14,7 +14,7 @@ import {
 const tabs = [
   { href: "/", label: "Home", icon: HomeIcon },
   { href: "/search", label: "Search", icon: SearchIcon },
-  { href: "/reels", label: "Reels", icon: Film },
+  { href: "/explore", label: "Explore", icon: Compass },
   { href: "/account", label: "Account", icon: ProfileIcon },
 ];
 

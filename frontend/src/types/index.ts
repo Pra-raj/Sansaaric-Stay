@@ -51,6 +51,8 @@ export interface Hotel {
   tags: string[];
   description: string;
   amenities: string[];
+  /** Cover image from the list payload, when the backend sends one. */
+  imageUrl?: string;
 }
 
 export interface Review {
@@ -258,6 +260,7 @@ export interface AdminHotel {
   description: string;
   amenities: string[];
   status: HotelStatus;
+  imageUrl?: string;
 }
 
 export type AdminHotelInput = Omit<AdminHotel, "id">;

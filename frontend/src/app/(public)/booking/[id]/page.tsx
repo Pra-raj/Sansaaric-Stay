@@ -68,10 +68,10 @@ export default function BookingFlowPage({
     });
     getHotelRooms(id).then((list) => {
       if (cancelled) return;
-      setRooms(list);
-      // Pre-select the cheapest room.
-      const cheapest = [...list].sort((a, b) => a.price - b.price)[0];
-      if (cheapest) setRoomId(cheapest.id);
+      // Every room type, cheapest first; the first one is pre-selected.
+      const sorted = [...list].sort((a, b) => a.price - b.price);
+      setRooms(sorted);
+      if (sorted[0]) setRoomId(sorted[0].id);
     });
     return () => {
       cancelled = true;
@@ -237,7 +237,8 @@ export default function BookingFlowPage({
                   >
                     {rooms.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.name} — NPR {r.price.toLocaleString()} / night (up to {r.maxGuests} guests)
+                        {r.name} — NPR {r.price.toLocaleString()} / night (up to {r.maxGuests} guests
+                        {r.totalUnits > 0 ? `, ${r.totalUnits} rooms` : ""})
                       </option>
                     ))}
                   </select>

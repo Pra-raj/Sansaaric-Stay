@@ -1,7 +1,7 @@
 import { getAccessToken, refreshAccessToken, clearSession } from "./auth";
 import { API_BASE_URL } from "./api-base";
 import { matchesLocation } from "./hotel-filter";
-import { LIMITS, isSafeId, sanitizeFileName } from "./admin-security";
+import { LIMITS, cleanText, isSafeId, sanitizeFileName } from "./admin-security";
 import { propertyTypeLabel } from "@/types";
 import type {
   ActivityEntry,
@@ -149,10 +149,24 @@ interface RawHotel {
   amenities?: string[] | null;
   avg_rating?: number | string;
   min_price?: number | string | null;
+  // TODO(backend): return a cover image in the hotel list payload (cover_url)
+  // so cards don't need a per-hotel media request. Read it when present.
+  cover_url?: string | null;
+  cover?: string | null;
+  image_url?: string | null;
+  photo_url?: string | null;
+  photos?: (string | { url?: string })[] | null;
 }
 
 function normalizeHotel(raw: RawHotel): Hotel {
   const loc = raw.location;
+  const firstPhoto = Array.isArray(raw.photos) ? raw.photos[0] : undefined;
+  const cover =
+    raw.cover_url ??
+    raw.cover ??
+    raw.image_url ??
+    raw.photo_url ??
+    (typeof firstPhoto === "string" ? firstPhoto : firstPhoto?.url);
   return {
     id: String(raw.id),
     name: raw.name ?? "",
@@ -165,6 +179,7 @@ function normalizeHotel(raw: RawHotel): Hotel {
       ? raw.amenities.filter((item): item is string => typeof item === "string" && item.trim() !== "")
       : [],
     description: raw.description ?? "",
+    ...(typeof cover === "string" && cover.trim() ? { imageUrl: cover } : {}),
   };
 }
 
@@ -304,14 +319,76 @@ export async function getHotels(params: HotelSearchParams = {}): Promise<Hotel[]
   return rows.map(normalizeHotel);
 }
 
-/** Names for the admin hotel form's location select (GET /api/locations). */
+// The admin location picker needs every location, not just page 1. Cache the
+// result briefly so typing in the form doesn't re-fetch the whole list.
+let locationsCache: { at: number; promise: Promise<string[]> } | null = null;
+const LOCATIONS_TTL_MS = 60_000;
+
+export function clearLocationsCache(): void {
+  locationsCache = null;
+}
+
+interface LocationRow {
+  id?: string | number;
+  name?: string;
+  region?: string;
+}
+
+/** Existing location names for the admin hotel form (GET /api/locations). */
 export async function getLocations(): Promise<string[]> {
-  const rows = await apiListAll<{ id?: string | number; name?: string }>(
-    "/locations",
+  const now = Date.now();
+  if (locationsCache && now - locationsCache.at < LOCATIONS_TTL_MS) {
+    return locationsCache.promise;
+  }
+  const promise = apiListAll<LocationRow>("/locations").then((rows) =>
+    rows
+      .map((row) => (typeof row.name === "string" ? row.name.trim() : ""))
+      .filter((name): name is string => name !== ""),
   );
-  return rows
-    .map((row) => (typeof row.name === "string" ? row.name.trim() : ""))
-    .filter((name): name is string => name !== "");
+  locationsCache = { at: now, promise };
+  promise.catch(() => {
+    if (locationsCache?.promise === promise) locationsCache = null;
+  });
+  return promise;
+}
+
+/** Staff-only: create a location, then refresh the cached lists. */
+export async function createLocation(input: {
+  name: string;
+  region?: string;
+}): Promise<LocationRow> {
+  const name = cleanText(input.name);
+  if (name.length < 2 || name.length > 120) {
+    throw new Error("Enter a location between 2 and 120 characters.");
+  }
+  const body: { name: string; region?: string } = { name };
+  const region = input.region ? cleanText(input.region) : "";
+  if (region) body.region = region;
+  const created = await adminRequest(() =>
+    apiFetch<LocationRow>("/locations", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  );
+  clearLocationsCache();
+  clearHotelsCache();
+  return created;
+}
+
+/** Reuse an existing spelling (case-insensitively) or create the location. */
+export async function ensureLocation(name: string, region?: string): Promise<string> {
+  const cleaned = cleanText(name);
+  if (cleaned.length < 2 || cleaned.length > 120) {
+    throw new Error("Enter a location between 2 and 120 characters.");
+  }
+  const existing = (await getLocations()).find(
+    (value) => value.toLowerCase() === cleaned.toLowerCase(),
+  );
+  if (existing) return existing;
+  const created = await createLocation({ name: cleaned, region });
+  return typeof created.name === "string" && created.name.trim()
+    ? created.name.trim()
+    : cleaned;
 }
 
 export async function getHotelById(id: string): Promise<Hotel | null> {
@@ -422,6 +499,16 @@ export async function getDestinations(limit = 4): Promise<Destination[]> {
     .sort((a, b) => b.hotelCount - a.hotelCount || a.name.localeCompare(b.name))
     .slice(0, limit);
 }
+
+/** Suggestions only — hotel room names remain free text. */
+export const ROOM_NAME_SUGGESTIONS = [
+  "Standard",
+  "Deluxe",
+  "Super Deluxe",
+  "Suite",
+  "Family",
+  "Dormitory",
+] as const;
 
 export interface Room {
   id: string;
@@ -1055,6 +1142,67 @@ export async function getHotelMedia(hotelId: string): Promise<HotelMediaApi | nu
   }
 }
 
+// Hotel cards need a cover, but the list API has no image yet. Cache each
+// hotel's cover and cap concurrent media requests so a grid of 20 cards can't
+// fire 20 requests at once. Failures are retried after a minute.
+interface CoverResult {
+  value: string | null;
+  expiresAt?: number;
+}
+
+const coverCache = new Map<string, Promise<string | null> | CoverResult>();
+const coverQueue: Array<() => void> = [];
+const COVER_CONCURRENCY = 4;
+const COVER_FAILURE_TTL_MS = 60_000;
+let activeCoverRequests = 0;
+
+function runWithCoverLimit<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activeCoverRequests += 1;
+      task().then(resolve, reject).finally(() => {
+        activeCoverRequests -= 1;
+        const next = coverQueue.shift();
+        if (next) next();
+      });
+    };
+    if (activeCoverRequests < COVER_CONCURRENCY) run();
+    else coverQueue.push(run);
+  });
+}
+
+/** Cover URL for one hotel: first photo, else the video poster, else null. */
+export function getHotelCover(hotelId: string): Promise<string | null> {
+  const cached = coverCache.get(hotelId);
+  if (cached && !(cached instanceof Promise)) {
+    if (cached.expiresAt === undefined || cached.expiresAt > Date.now()) {
+      return Promise.resolve(cached.value);
+    }
+  }
+  if (cached instanceof Promise) return cached;
+
+  const promise = runWithCoverLimit(async () => {
+    try {
+      const media = await getHotelMedia(hotelId);
+      const value = media?.photos[0]?.url ?? media?.video?.posterUrl ?? null;
+      coverCache.set(hotelId, { value });
+      return value;
+    } catch {
+      coverCache.set(hotelId, {
+        value: null,
+        expiresAt: Date.now() + COVER_FAILURE_TTL_MS,
+      });
+      return null;
+    }
+  });
+  coverCache.set(hotelId, promise);
+  return promise;
+}
+
+function clearHotelCoverCache(hotelId: string): void {
+  coverCache.delete(hotelId);
+}
+
 interface RawReel {
   id?: string | number;
   hotel_id?: string | number;
@@ -1280,6 +1428,7 @@ export async function uploadHotelPhoto(
   if (trimmedAlt) form.append("alt", trimmedAlt);
   try {
     const raw = await adminUpload<RawMediaPhoto | null>(path, form, onProgress);
+    if (raw) clearHotelCoverCache(hotelId);
     return raw ? normalizeHotelPhoto(raw, 0) : null;
   } catch (err) {
     mediaUnavailable(err);
@@ -1291,6 +1440,7 @@ export async function deleteHotelPhoto(hotelId: string, photoId: string): Promis
   const path = adminPath("hotels", hotelId, `/photos/${encodeURIComponent(photoId)}`);
   try {
     await adminRequest(() => apiFetch<void>(path, { method: "DELETE" }));
+    clearHotelCoverCache(hotelId);
   } catch (err) {
     mediaUnavailable(err);
   }
@@ -1305,6 +1455,7 @@ export async function reorderHotelPhotos(hotelId: string, ids: string[]): Promis
     await adminRequest(() =>
       apiFetch<void>(path, { method: "PATCH", body: JSON.stringify({ ids: numericIds }) }),
     );
+    clearHotelCoverCache(hotelId);
   } catch (err) {
     mediaUnavailable(err);
   }
@@ -1333,6 +1484,7 @@ export async function uploadHotelVideo(
   if (caption) form.append("caption", caption);
   try {
     const raw = await adminUpload<RawMediaVideo | null>(path, form, options.onProgress);
+    if (raw) clearHotelCoverCache(hotelId);
     return normalizeHotelVideo(raw ?? null);
   } catch (err) {
     mediaUnavailable(err);
@@ -1343,6 +1495,7 @@ export async function deleteHotelVideo(hotelId: string): Promise<void> {
   const path = adminPath("hotels", hotelId, "/video");
   try {
     await adminRequest(() => apiFetch<void>(path, { method: "DELETE" }));
+    clearHotelCoverCache(hotelId);
   } catch (err) {
     mediaUnavailable(err);
   }
@@ -1403,7 +1556,7 @@ export async function getReelComments(
   page = 1,
   pageSize = 20,
 ): Promise<{ comments: ReelComment[]; hasMore: boolean }> {
-  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  if (!isSafeId(reelId)) throw new Error("Invalid video id");
   const result = await fetchReelCommentPage<RawReelComment>(
     `/reels/${encodeURIComponent(reelId)}/comments`,
     page,
@@ -1413,7 +1566,7 @@ export async function getReelComments(
 }
 
 export async function createReelComment(reelId: string, text: string): Promise<ReelComment> {
-  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  if (!isSafeId(reelId)) throw new Error("Invalid video id");
   const body = text.trim();
   if (body.length < 1 || body.length > 300) {
     throw new Error("Comment must be 1-300 characters.");
@@ -1435,7 +1588,7 @@ export async function deleteReelComment(reelId: string, commentId: string): Prom
 
 /** Liking twice is fine; the response is the fresh count. */
 export async function likeReel(reelId: string): Promise<number> {
-  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  if (!isSafeId(reelId)) throw new Error("Invalid video id");
   const data = await apiFetch<{ likes?: number | string }>(
     `/reels/${encodeURIComponent(reelId)}/like`,
     { method: "POST" },
@@ -1444,7 +1597,7 @@ export async function likeReel(reelId: string): Promise<number> {
 }
 
 export async function unlikeReel(reelId: string): Promise<number> {
-  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  if (!isSafeId(reelId)) throw new Error("Invalid video id");
   const data = await apiFetch<{ likes?: number | string }>(
     `/reels/${encodeURIComponent(reelId)}/like`,
     { method: "DELETE" },
@@ -1462,7 +1615,7 @@ export function recordReelView(reelId: string): void {
 
 /** Every page of the staff comment list (includes author_email). */
 export async function getAdminReelComments(reelId: string): Promise<ReelComment[]> {
-  if (!isSafeId(reelId)) throw new Error("Invalid reel id");
+  if (!isSafeId(reelId)) throw new Error("Invalid video id");
   return adminRequest(async () => {
     const all: ReelComment[] = [];
     for (let page = 1; page <= 20; page++) {

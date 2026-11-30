@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 import {
   Building2,
   CalendarCheck,
+  Compass,
   FileText,
-  Film,
   Inbox,
   LayoutDashboard,
   LogOut,
@@ -27,7 +27,7 @@ const groups = [
     label: "Manage",
     items: [
       { name: "Hotels", href: "/admin/hotels", icon: Building2 },
-      { name: "Reels", href: "/admin/reels", icon: Film },
+      { name: "Explore", href: "/admin/explore", icon: Compass },
       { name: "Bookings", href: "/admin/bookings", icon: CalendarCheck },
       { name: "Revenue", href: "/admin/revenue", icon: TrendingUp },
     ],

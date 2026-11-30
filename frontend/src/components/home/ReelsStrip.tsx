@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { Film, Play } from "lucide-react";
+import { Compass, Play } from "lucide-react";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Reveal, RevealList } from "@/components/ui/Reveal";
 import { getReels } from "@/lib/api-client";
@@ -38,8 +38,8 @@ function ReelTile({ reel }: { reel: Reel }) {
 
   return (
     <Link
-      href="/reels"
-      aria-label={`Watch reels${reel.hotelName ? ` — ${reel.hotelName}` : ""}`}
+      href="/explore"
+      aria-label={`Explore${reel.hotelName ? ` — ${reel.hotelName}` : ""}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}
@@ -100,9 +100,9 @@ function StripSkeleton() {
 }
 
 /**
- * "Watch reels" strip below Recommendation. The heading is always visible so
+ * Explore strip below Recommendation. The heading is always visible so
  * guests can reach the feed; the body shows skeletons, the strip, or a friendly
- * empty card. Never invents reels.
+ * empty card. Never invents videos.
  */
 export function ReelsStrip() {
   const [reels, setReels] = useState<Reel[] | null>(null);
@@ -130,11 +130,11 @@ export function ReelsStrip() {
         <Reveal className="mb-5 flex items-end justify-between gap-3">
           <div>
             <p className="mb-2 text-xs font-semibold uppercase tracking-[.2em] text-coral-600 dark:text-coral-500">
-              Watch
+              Explore
             </p>
-            <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">Watch reels</h2>
+            <h2 className="text-3xl font-semibold tracking-tight sm:text-4xl">Explore stays in motion</h2>
           </div>
-          <Link href="/reels" className="link-underline shrink-0 text-sm font-semibold text-brand-600">
+          <Link href="/explore" className="link-underline shrink-0 text-sm font-semibold text-brand-600">
             See all <span aria-hidden="true">→</span>
           </Link>
         </Reveal>
@@ -143,8 +143,8 @@ export function ReelsStrip() {
           <StripSkeleton />
         ) : items.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border bg-bg py-12 text-center">
-            <Film aria-hidden className="size-7 text-ink-soft" />
-            <p className="text-sm font-medium">No reels yet. Check back soon.</p>
+            <Compass aria-hidden className="size-7 text-ink-soft" />
+            <p className="text-sm font-medium">No videos yet. Check back soon.</p>
           </div>
         ) : (
           <RevealList

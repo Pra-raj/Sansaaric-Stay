@@ -6,6 +6,7 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { HotelCoverImage } from "@/components/hotel/HotelCoverImage";
 import {
   deleteAdminHotel,
   getAdminHotels,
@@ -134,8 +135,17 @@ export function HotelsView() {
               {visible.map((h) => (
                 <tr key={h.id}>
                   <td className="max-w-[260px] px-4 py-3">
-                    <p className="truncate font-medium">{h.name}</p>
-                    <p className="truncate text-xs text-ink-soft">{h.location}</p>
+                    <div className="flex items-center gap-3">
+                      <HotelCoverImage
+                        hotel={h}
+                        className="size-12 shrink-0 rounded-lg"
+                        sizes="48px"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{h.name}</p>
+                        <p className="truncate text-xs text-ink-soft">{h.location}</p>
+                      </div>
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-ink-soft">{h.propertyType}</td>
                   <td className="px-4 py-3 text-ink-soft">

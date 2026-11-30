@@ -1,9 +1,15 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ImageOff } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { HotelBookingAside } from "@/components/booking/HotelBookingAside";
-import { getHotelById, getHotelMedia, getHotelReviews } from "@/lib/api-client";
+import {
+  getHotelById,
+  getHotelMedia,
+  getHotelReviews,
+  getHotelRooms,
+} from "@/lib/api-client";
 import { getSeedMedia, type HotelMedia } from "@/lib/seed-media";
 import { isMockAllowed } from "@/lib/admin-security";
 import { guestPriceLabel } from "@/lib/hotel-price";
@@ -12,6 +18,7 @@ import { HotelGallery } from "@/components/hotel/HotelGallery";
 import { ReviewsSection } from "@/components/hotel/ReviewsSection";
 import { Reveal } from "@/components/ui/Reveal";
 import type { Hotel, HotelMediaApi, Review } from "@/types";
+import type { Room } from "@/lib/api-client";
 
 export async function generateMetadata({
   params,
@@ -65,6 +72,14 @@ export default async function HotelDetailPage({
     reviews = await getHotelReviews(hotel.id);
   } catch {
     reviewsFailed = true;
+  }
+
+  // All bookable room types, cheapest first.
+  let rooms: Room[] = [];
+  try {
+    rooms = (await getHotelRooms(hotel.id)).sort((a, b) => a.price - b.price);
+  } catch {
+    rooms = [];
   }
 
   // Real photos/video from the backend when available. Sample media is a
@@ -138,6 +153,34 @@ export default async function HotelDetailPage({
           )}
 
           <Reveal delay={200}>
+            <h2 className="mb-3 font-semibold">Rooms</h2>
+            {rooms.length === 0 ? (
+              <p className="text-sm text-ink-soft">No room types listed yet.</p>
+            ) : (
+              <ul className="divide-y divide-border/20 rounded-card border border-border/20 bg-surface">
+                {rooms.map((room) => (
+                  <li
+                    key={room.id}
+                    className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-sm"
+                  >
+                    <span className="font-semibold">{room.name}</span>
+                    <span className="text-ink-soft">
+                      NPR {room.price.toLocaleString("en-US")} / night · up to {room.maxGuests} guests
+                      {room.totalUnits > 0 ? ` · ${room.totalUnits} rooms` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Link
+              href={`/booking/${hotel.id}`}
+              className="mt-3 inline-block text-sm font-semibold text-brand-600 hover:underline"
+            >
+              Choose a room and book →
+            </Link>
+          </Reveal>
+
+          <Reveal delay={240}>
             <h2 className="mb-3 font-semibold">Reviews</h2>
             <HotelReviewPrompt hotelName={hotel.name} />
             {reviewsFailed ? (

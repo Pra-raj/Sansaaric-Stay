@@ -3,7 +3,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { ApiError, createRoom, deleteRoom, getHotelRooms, updateRoom, type Room } from "@/lib/api-client";
+import {
+  ApiError,
+  createRoom,
+  deleteRoom,
+  getHotelRooms,
+  ROOM_NAME_SUGGESTIONS,
+  updateRoom,
+  type Room,
+} from "@/lib/api-client";
 
 interface HotelRoomsPanelProps {
   hotelId: string;
@@ -46,6 +54,19 @@ function validateRoomForm(values: RoomFormValues): { errors: RoomFormErrors; val
     if (units < 1 || units > 100) errors.totalUnits = "Enter units between 1 and 100.";
   }
   return { errors, valid: Object.keys(errors).length === 0 };
+}
+
+function duplicateNameError(
+  name: string,
+  rooms: Room[],
+  excludeId?: string,
+): string | null {
+  const key = name.trim().toLowerCase();
+  return rooms.some(
+    (room) => room.id !== excludeId && room.name.trim().toLowerCase() === key,
+  )
+    ? "A room with this name already exists."
+    : null;
 }
 
 function backendMessage(err: unknown): string {
@@ -141,8 +162,10 @@ export function HotelRoomsPanel({ hotelId, onRoomsChanged }: HotelRoomsPanelProp
     e.preventDefault();
     if (adding) return;
     const { errors, valid } = validateRoomForm(addForm);
+    const duplicate = duplicateNameError(addForm.name, rooms);
+    if (duplicate) errors.name = duplicate;
     setAddErrors(errors);
-    if (!valid) return;
+    if (!valid || duplicate) return;
     setAdding(true);
     setActionError("");
     setNotice("");
@@ -175,8 +198,10 @@ export function HotelRoomsPanel({ hotelId, onRoomsChanged }: HotelRoomsPanelProp
   async function handleSaveEdit(roomId: string) {
     if (savingEdit) return;
     const { errors, valid } = validateRoomForm(editForm);
+    const duplicate = duplicateNameError(editForm.name, rooms, roomId);
+    if (duplicate) errors.name = duplicate;
     setEditErrors(errors);
-    if (!valid) return;
+    if (!valid || duplicate) return;
     setSavingEdit(true);
     setActionError("");
     setNotice("");
@@ -217,11 +242,19 @@ export function HotelRoomsPanel({ hotelId, onRoomsChanged }: HotelRoomsPanelProp
   }
 
   const inputClass = "w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-brand-500";
+  const cheapest = rooms.reduce<number | null>(
+    (min, room) => (min === null ? room.basePrice : Math.min(min, room.basePrice)),
+    null,
+  );
 
   return (
     <section className="rounded-card border border-border/20 bg-surface p-5 shadow-sm">
       <div className="mb-4">
         <h2 className="text-lg font-semibold">Rooms</h2>
+        <p className="mt-0.5 text-xs text-ink-soft">
+          {rooms.length} room type{rooms.length === 1 ? "" : "s"}
+          {cheapest !== null ? ` · From NPR ${cheapest.toLocaleString("en-US")}` : ""}
+        </p>
         <p className="mt-0.5 text-xs text-ink-soft">Room prices set the hotel&apos;s &quot;From&quot; price.</p>
       </div>
 
@@ -266,7 +299,7 @@ export function HotelRoomsPanel({ hotelId, onRoomsChanged }: HotelRoomsPanelProp
                     {isEditing ? (
                       <>
                         <td className="px-2 py-2">
-                          <input aria-label="Room name" value={editForm.name} onChange={(e) => setEditForm((v) => ({ ...v, name: e.target.value }))} className={inputClass} maxLength={100} />
+                          <input aria-label="Room name" list="room-name-suggestions" value={editForm.name} onChange={(e) => setEditForm((v) => ({ ...v, name: e.target.value }))} className={inputClass} maxLength={100} />
                           <FieldError message={editErrors.name} />
                         </td>
                         <td className="px-2 py-2">
@@ -330,15 +363,36 @@ export function HotelRoomsPanel({ hotelId, onRoomsChanged }: HotelRoomsPanelProp
         </div>
       )}
 
+      <datalist id="room-name-suggestions">
+        {ROOM_NAME_SUGGESTIONS.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+
       <form onSubmit={handleAdd} className="space-y-3 rounded-lg border border-border/40 bg-bg/30 p-4">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Plus aria-hidden className="size-4 text-brand-600" />
           <h3 className="text-sm font-semibold">Add room</h3>
+          <div className="flex flex-wrap gap-2">
+            {["Standard", "Deluxe", "Super Deluxe", "Suite", "Family"].map((name) => (
+              <button
+                key={name}
+                type="button"
+                onClick={() => {
+                  setAddForm((v) => ({ ...v, name }));
+                  setAddErrors({});
+                }}
+                className="rounded-full border border-brand-500 px-2.5 py-1 text-[11px] font-semibold text-brand-600 hover:bg-brand-50 dark:hover:bg-brand-500/10"
+              >
+                Add {name}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor="add-room-name" className="mb-1 block text-xs font-semibold uppercase tracking-wide text-ink-soft">Room name</label>
-            <input id="add-room-name" value={addForm.name} onChange={(e) => setAddForm((v) => ({ ...v, name: e.target.value }))} className={inputClass} maxLength={100} />
+            <input id="add-room-name" list="room-name-suggestions" value={addForm.name} onChange={(e) => setAddForm((v) => ({ ...v, name: e.target.value }))} className={inputClass} maxLength={100} />
             <FieldError message={addErrors.name} />
           </div>
           <div>

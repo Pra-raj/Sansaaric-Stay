@@ -24,7 +24,7 @@ export default function BookingFlowPage({
 }) {
   const router = useRouter();
   const { id } = use(params);
-  const { isLoggedIn } = useAuth();
+  const { status } = useAuth();
   const { openLogin } = useAuthModal();
 
   const [hotel, setHotel] = useState<Hotel | null>(null);
@@ -94,7 +94,19 @@ export default function BookingFlowPage({
     return <p className="p-8">Hotel not found.</p>;
   }
 
-  if (!isLoggedIn) {
+  if (status === "loading") {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-8">
+        <Skeleton className="mb-8 h-6 w-64" />
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
+          <Skeleton className="h-96 rounded-card" />
+          <Skeleton className="h-64 rounded-card" />
+        </div>
+      </div>
+    );
+  }
+
+  if (status === "anonymous") {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">

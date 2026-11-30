@@ -5,6 +5,35 @@ export interface Paginated<T> {
   results: T[];
 }
 
+/**
+ * The one list of backend property types. `value` is what the API stores and
+ * accepts; `label` is what the UI shows. Used by the admin select, the form
+ * validator and the API normalizers.
+ */
+export const PROPERTY_TYPES = [
+  { value: "hotel", label: "Hotel" },
+  { value: "apartment", label: "Apartment" },
+  { value: "villa", label: "Villa" },
+  { value: "resort", label: "Resort" },
+  { value: "homestay", label: "Homestay" },
+  { value: "guesthouse", label: "Guesthouse" },
+  { value: "hostel", label: "Hostel" },
+  { value: "other", label: "Other" },
+] as const;
+
+export type PropertyType = (typeof PROPERTY_TYPES)[number]["value"];
+
+/** Case-insensitive backend value; anything unknown becomes "other". */
+export function normalizePropertyType(value?: string | null): PropertyType {
+  const lowered = (value ?? "").trim().toLowerCase();
+  return PROPERTY_TYPES.find((type) => type.value === lowered)?.value ?? "other";
+}
+
+/** Display label for a property type, including legacy title-cased values. */
+export function propertyTypeLabel(value?: string | null): string {
+  return PROPERTY_TYPES.find((type) => type.value === normalizePropertyType(value))?.label ?? "Other";
+}
+
 export interface Destination {
   id: string;
   name: string;
@@ -224,7 +253,7 @@ export interface AdminHotel {
   id: string;
   name: string;
   location: string;
-  propertyType: Hotel["propertyType"];
+  propertyType: PropertyType;
   startingPrice: number; // NPR per night
   description: string;
   amenities: string[];

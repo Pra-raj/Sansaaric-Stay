@@ -10,6 +10,7 @@ import { isSafeId } from "@/lib/admin-security";
 import type { AdminHotel, AdminHotelInput } from "@/types";
 import { HotelForm } from "./HotelForm";
 import { HotelMediaPanel } from "./HotelMediaPanel";
+import { HotelRoomsPanel } from "./HotelRoomsPanel";
 
 /** Add form when no hotelId is given, edit form otherwise. */
 export function HotelEditor({ hotelId }: { hotelId?: string }) {
@@ -20,6 +21,23 @@ export function HotelEditor({ hotelId }: { hotelId?: string }) {
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">(
     editing ? "loading" : "ready",
   );
+  const [createdNote] = useState(() => {
+    if (!editing || !hotelId || typeof window === "undefined") return false;
+    try {
+      return sessionStorage.getItem("hotel-created-note") === hotelId;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!createdNote || !hotelId) return;
+    try {
+      sessionStorage.removeItem("hotel-created-note");
+    } catch {
+      // ignore
+    }
+  }, [createdNote, hotelId]);
 
   useEffect(() => {
     if (!editing || invalidId) return;
@@ -37,6 +55,16 @@ export function HotelEditor({ hotelId }: { hotelId?: string }) {
       cancelled = true;
     };
   }, [editing, invalidId, hotelId]);
+
+  async function refreshHotel() {
+    if (!editing || !hotelId || invalidId) return;
+    try {
+      const h = await getAdminHotel(hotelId);
+      if (h) setHotel(h);
+    } catch {
+      // keep current hotel
+    }
+  }
 
   async function handleSubmit(value: AdminHotelInput) {
     if (editing) await updateAdminHotel(hotelId, value);
@@ -67,14 +95,20 @@ export function HotelEditor({ hotelId }: { hotelId?: string }) {
       )}
       {!invalidId && state === "ready" && (
         <>
+          {createdNote && (
+            <p role="status" className="mb-4 max-w-2xl rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-300">
+              Hotel created. You can finish setup here.
+            </p>
+          )}
           <HotelForm
             initial={hotel ?? undefined}
             submitLabel={editing ? "Save changes" : "Add hotel"}
             onSubmit={handleSubmit}
           />
           {editing && hotelId && (
-            <div className="mt-10 max-w-2xl">
+            <div className="mt-10 max-w-2xl space-y-8">
               <HotelMediaPanel hotelId={hotelId} />
+              <HotelRoomsPanel hotelId={hotelId} onRoomsChanged={() => void refreshHotel()} />
             </div>
           )}
         </>

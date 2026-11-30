@@ -11,7 +11,8 @@ import {
   getAdminHotels,
   updateAdminHotel,
 } from "@/lib/api-client";
-import { formatCurrency, hotelStatusTone } from "@/lib/admin-utils";
+import { hotelStatusTone } from "@/lib/admin-utils";
+import { adminPriceLabel } from "@/lib/hotel-price";
 import type { AdminHotel } from "@/types";
 
 export function HotelsView() {
@@ -138,7 +139,7 @@ export function HotelsView() {
                   </td>
                   <td className="px-4 py-3 text-ink-soft">{h.propertyType}</td>
                   <td className="px-4 py-3 text-ink-soft">
-                    {formatCurrency(h.startingPrice)}
+                    {adminPriceLabel(h.startingPrice)}
                   </td>
                   <td className="px-4 py-3">
                     <Badge tone={hotelStatusTone(h.status)}>{h.status}</Badge>

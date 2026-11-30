@@ -12,7 +12,7 @@ import { getHotels } from "@/lib/api-client";
 import { Skeleton } from "../ui/Skeleton";
 
 export function SavedView() {
-  const { isLoggedIn, user } = useAuth();
+  const { status, user } = useAuth();
   const { openLogin } = useAuthModal();
   const { savedIds } = useSaved();
   const [hotels, setHotels] = useState<Hotel[]>([]);
@@ -20,7 +20,7 @@ export function SavedView() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (status !== "authenticated") return;
     let cancelled = false;
     getHotels()
       .then((result) => {
@@ -38,9 +38,23 @@ export function SavedView() {
     return () => {
       cancelled = true;
     };
-  }, [isLoggedIn]);
+  }, [status]);
 
-  if (!isLoggedIn || !user) {
+  if (status === "loading") {
+    return (
+      <div className="mx-auto max-w-6xl px-4 py-8">
+        <div className="grid grid-cols-1 gap-8 md:grid-cols-[220px_1fr]">
+          <Skeleton className="h-48 rounded-card" />
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <Skeleton className="h-56 rounded-card" />
+            <Skeleton className="h-56 rounded-card" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === "anonymous" || !user) {
     return (
       <div className="mx-auto flex max-w-6xl flex-col items-center px-4 py-24 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-2xl">

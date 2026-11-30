@@ -4,6 +4,7 @@ import type { Hotel } from "@/types";
 import Link from "next/link";
 import { useSaved } from "@/lib/saved-context";
 import { getSeedMedia } from "@/lib/seed-media";
+import { guestPriceLabel, hasHotelPrice } from "@/lib/hotel-price";
 
 function RecommendationCard({ hotel }: { hotel: Hotel }) {
   const { isSaved, toggleSaved } = useSaved();
@@ -13,7 +14,7 @@ function RecommendationCard({ hotel }: { hotel: Hotel }) {
   return (
     <Link
       href={`/hotels/${hotel.id}`}
-      className="group flex h-full flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm ring-1 ring-black/[0.03] transition-[transform,box-shadow] duration-300 ease-out hover:-translate-y-0.5 hover:shadow-lg motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+      className="motion-lift group flex h-full flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm ring-1 ring-overlay/[0.05]"
     >
       {media ? (
         <div className="h-36 shrink-0 overflow-hidden">
@@ -23,7 +24,7 @@ function RecommendationCard({ hotel }: { hotel: Hotel }) {
             alt={hotel.name}
             loading="lazy"
             decoding="async"
-            className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105 motion-reduce:transition-none"
+            className="h-full w-full object-cover"
           />
         </div>
       ) : (
@@ -40,7 +41,7 @@ function RecommendationCard({ hotel }: { hotel: Hotel }) {
               e.preventDefault();
               toggleSaved(hotel.id);
             }}
-            className={saved ? "text-red-500" : "text-ink-soft hover:text-red-500"}
+            className={`motion-press ${saved ? "text-red-500" : "text-ink-soft hover:text-red-500"}`}
           >
             {saved ? "♥" : "♡"}
           </button>
@@ -48,7 +49,8 @@ function RecommendationCard({ hotel }: { hotel: Hotel }) {
         <p className="text-sm text-ink-soft">{hotel.location}</p>
         <p className="text-sm">★ {hotel.rating.toFixed(1)}</p>
         <p className="text-sm font-semibold">
-          NPR {hotel.startingPrice.toLocaleString()} / night
+          {guestPriceLabel(hotel.startingPrice)}
+          {hasHotelPrice(hotel.startingPrice) ? " / night" : ""}
         </p>
       </div>
     </Link>

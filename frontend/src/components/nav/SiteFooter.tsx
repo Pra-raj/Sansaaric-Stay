@@ -37,7 +37,7 @@ const columns = [
     links: [
       {
         label: "List your property",
-        href: "/partner",
+        href: "/contact?topic=list-property#message",
       },
     ],
   },

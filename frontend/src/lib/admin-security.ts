@@ -1,3 +1,4 @@
+import { normalizePropertyType } from "@/types";
 import type { AdminHotelInput, HotelStatus } from "@/types";
 
 /**
@@ -43,8 +44,6 @@ export const LIMITS = {
   replyBody: 4000,
 } as const;
 
-const PROPERTY_TYPES = ["Hotel", "Resort", "Homestay"] as const;
-
 export interface HotelFormValues {
   name: string;
   location: string;
@@ -72,18 +71,13 @@ export function validateHotelForm(
     errors.location = `Enter a location between 2 and ${LIMITS.location} characters.`;
   }
 
-  const propertyType = PROPERTY_TYPES.find((t) => t === raw.propertyType);
-  if (!propertyType) errors.propertyType = "Choose a property type.";
+  // The backend stores lowercase values; any case (or an unknown value) is
+  // normalized instead of failing validation with "Choose a property type".
+  const propertyType = normalizePropertyType(raw.propertyType);
+  if (!raw.propertyType.trim()) errors.propertyType = "Choose a property type.";
 
-  const price = Number(raw.startingPrice);
-  if (
-    !raw.startingPrice.trim() ||
-    !Number.isInteger(price) ||
-    price < 1 ||
-    price > LIMITS.maxPrice
-  ) {
-    errors.startingPrice = `Enter a whole number between 1 and ${LIMITS.maxPrice.toLocaleString("en-US")}.`;
-  }
+  // startingPrice is display-only in this form: the backend derives it from
+  // rooms, so an empty value is never a validation error.
 
   const description = cleanMultiline(raw.description);
   if (description.length < 10 || description.length > LIMITS.description) {
@@ -118,7 +112,9 @@ export function validateHotelForm(
       name,
       location,
       propertyType,
-      startingPrice: price,
+      // Kept only to satisfy the existing AdminHotelInput type; api-client
+      // omits it from the request body because room prices are the source.
+      startingPrice: 0,
       description,
       amenities,
       status,

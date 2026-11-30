@@ -2,14 +2,14 @@ import Link from "next/link";
 import Reveal from "@/components/ui/Reveal";
 
 const primaryLink =
-  "inline-flex items-center justify-center gap-2 rounded-full bg-brand-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600";
+  "motion-press motion-shimmer inline-flex items-center justify-center gap-2 rounded-full bg-brand-600 px-5 py-2.5 text-sm font-semibold text-on-brand transition-colors hover:bg-brand-700";
 const secondaryLink =
   "inline-flex items-center justify-center gap-2 rounded-full border border-brand-500 bg-surface px-5 py-2.5 text-sm font-semibold text-brand-600 transition-colors hover:bg-brand-50 dark:hover:bg-brand-50/10";
 
 /** Hero band for /about — soft brand gradient with slowly drifting shapes. */
 export function AboutHero() {
   return (
-    <section className="relative isolate overflow-hidden bg-gradient-to-b from-brand-50 to-transparent dark:from-[#151a13] dark:to-transparent">
+    <section className="relative isolate overflow-hidden bg-gradient-to-b from-brand-50 to-transparent">
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="drift-slow absolute -left-24 -top-24 size-72 rounded-full bg-brand-100/80 blur-3xl dark:bg-brand-600/20" />
         <div className="drift-slower absolute -right-20 top-10 size-80 rounded-full bg-accent-400/25 blur-3xl dark:bg-accent-500/10" />
@@ -18,7 +18,7 @@ export function AboutHero() {
 
       <div className="relative mx-auto max-w-6xl px-4 py-16 sm:py-24">
         <Reveal>
-          <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-[#e86f51]">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-[.2em] text-coral-600 dark:text-coral-500">
             About us
           </p>
           <h1 className="max-w-3xl text-4xl font-semibold tracking-tight sm:text-5xl">

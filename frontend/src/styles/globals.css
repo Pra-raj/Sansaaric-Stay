@@ -8,6 +8,26 @@
   --ink-rgb: 20 22 26;
   --ink-soft-rgb: 92 98 112;
   --border-rgb: 226 229 233;
+
+  /* Underlying palette values. The @theme tokens below resolve these, so the
+     same Tailwind class works in both themes. */
+  --brand-50: #effaec;
+  --brand-100: #d4f1cb;
+  --brand-500: #3d9a3a;
+  --brand-600: #2a7d33;
+  --brand-700: #1f6228;
+  --accent-400: #ffc93c;
+  --accent-500: #f5a623;
+  --coral-500: #e86f51;
+  --coral-600: #b4472c;
+  --sky-500: #2f9bd6;
+  --link: #2a7d33;
+  --on-brand-rgb: 255 255 255;
+  --shimmer-rgb: 255 255 255;
+  --overlay-rgb: 0 0 0;
+  --on-overlay-rgb: 255 255 255;
+  --shadow-lift: 0 12px 30px -12px rgb(31 98 40 / 0.28);
+  --shadow-sticky: 0 10px 30px -14px rgb(31 98 40 / 0.32);
 }
 
 .dark {
@@ -16,17 +36,40 @@
   --ink-rgb: 237 238 240;
   --ink-soft-rgb: 156 162 175;
   --border-rgb: 58 63 72;
+
+  /* Lighter, saturated equivalents so text and buttons stay legible on dark
+     surfaces. Surfaces themselves stay dark neutrals. */
+  --brand-50: #132414;
+  --brand-100: #1d3a20;
+  --brand-500: #5cc65a;
+  --brand-600: #7dd77b;
+  --brand-700: #a4e6a1;
+  --accent-400: #ffd060;
+  --accent-500: #f7b33d;
+  --coral-500: #ff9a7d;
+  --coral-600: #ff9a7d;
+  --sky-500: #6fc4f0;
+  --link: #7dd77b;
+  --on-brand-rgb: 15 17 21;
+  --shimmer-rgb: 15 17 21;
+  --overlay-rgb: 0 0 0;
+  --on-overlay-rgb: 255 255 255;
+  --shadow-lift: 0 12px 30px -12px rgb(0 0 0 / 0.55);
+  --shadow-sticky: 0 10px 30px -14px rgb(0 0 0 / 0.65);
 }
 
 @theme {
-  --color-brand-50: #f1f8ee;
-  --color-brand-100: #dcefd5;
-  --color-brand-500: #4f8f45;
-  --color-brand-600: #2f6b36;
-  --color-brand-700: #24552d;
-  --color-accent-400: #f3c84b;
-  --color-accent-500: #e5ae24;
-  --color-link: #2f6b36;
+  --color-brand-50: var(--brand-50);
+  --color-brand-100: var(--brand-100);
+  --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600);
+  --color-brand-700: var(--brand-700);
+  --color-accent-400: var(--accent-400);
+  --color-accent-500: var(--accent-500);
+  --color-coral-500: var(--coral-500);
+  --color-coral-600: var(--coral-600);
+  --color-sky-500: var(--sky-500);
+  --color-link: var(--link);
   --radius-card: 16px;
 }
 
@@ -36,6 +79,9 @@
   --color-bg: rgb(var(--bg-rgb));
   --color-surface: rgb(var(--surface-rgb));
   --color-border: rgb(var(--border-rgb));
+  --color-on-brand: rgb(var(--on-brand-rgb));
+  --color-overlay: rgb(var(--overlay-rgb));
+  --color-on-overlay: rgb(var(--on-overlay-rgb));
 }
 
 @layer base {
@@ -62,8 +108,10 @@
     outline-offset: 2px;
   }
 
+  /* Smooth scrolling is enabled only when motion is welcome; see the appended
+     @media (prefers-reduced-motion: no-preference) block. */
   html {
-    scroll-behavior: smooth;
+    scroll-behavior: auto;
   }
 
   /* Smooth light/dark switch instead of an instant flash. */
@@ -127,6 +175,7 @@
 @media (scripting: none) {
   .reveal {
     opacity: 1 !important;
+    scale: none !important;
     translate: none !important;
     transform: none !important;
   }
@@ -168,5 +217,251 @@
   .drift-slow,
   .drift-slower {
     animation: none;
+  }
+}
+
+@keyframes contact-form-highlight {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 143, 69, 0);
+  }
+  20%,
+  60% {
+    box-shadow: 0 0 0 4px rgba(79, 143, 69, 0.28);
+  }
+}
+
+.contact-form-highlight {
+  animation: contact-form-highlight 1.8s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .contact-form-highlight {
+    animation: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Motion layer. Everything here animates transform/opacity (or
+   background-position for gradients) so it stays on the compositor.
+   -------------------------------------------------------------------------- */
+
+:root {
+  --ease-out-expo: cubic-bezier(.16,1,.3,1);
+  --ease-spring: cubic-bezier(.34,1.56,.64,1);
+  --duration-fast: 200ms;
+  --duration-normal: 400ms;
+  --duration-slow: 700ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+    /* Sticky TopNav height + breathing room for in-page anchors. */
+    scroll-padding-top: 5.5rem;
+  }
+}
+
+@keyframes float-soft {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -14px, 0) scale(1.05);
+  }
+}
+
+@keyframes gradient-drift {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes scroll-progress {
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Hover lift. The shadow changes instantly; only transform is transitioned. */
+.motion-lift {
+  transition: transform var(--duration-normal) var(--ease-out-expo);
+}
+
+.motion-lift:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--shadow-lift);
+  will-change: transform;
+}
+
+.motion-lift img {
+  transition: transform var(--duration-slow) var(--ease-out-expo);
+}
+
+.motion-lift:hover img {
+  transform: scale(1.04);
+}
+
+.motion-press {
+  transition: transform var(--duration-fast) var(--ease-spring);
+}
+
+.motion-press:active {
+  transform: scale(0.97);
+  will-change: transform;
+}
+
+.motion-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.motion-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgb(var(--shimmer-rgb) / 0.28) 50%,
+    transparent 80%
+  );
+  transform: translateX(-110%);
+}
+
+.motion-shimmer:hover::after {
+  transform: translateX(110%);
+  transition: transform var(--duration-slow) var(--ease-out-expo);
+  will-change: transform;
+}
+
+.motion-float {
+  animation: float-soft 6s var(--ease-out-expo) infinite alternate;
+  will-change: transform;
+}
+
+.motion-gradient {
+  background-image: linear-gradient(
+    120deg,
+    var(--brand-50),
+    var(--accent-400),
+    var(--sky-500),
+    var(--brand-500)
+  );
+  background-size: 300% 300%;
+  animation: gradient-drift 14s ease-in-out infinite alternate;
+  will-change: background-position;
+}
+
+@keyframes hero-zoom {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+/* Hero video: slow Ken Burns while a slide is active. */
+.hero-slide {
+  transition: opacity 700ms ease-in-out;
+  will-change: opacity;
+}
+
+.hero-slide[data-active="true"] {
+  animation: hero-zoom 8s linear both;
+  will-change: opacity, transform;
+}
+
+.link-underline {
+  position: relative;
+}
+
+.link-underline::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  left: 0;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--duration-normal) var(--ease-out-expo);
+}
+
+.link-underline:hover::after,
+.link-underline:focus-visible::after {
+  transform: scaleX(1);
+}
+
+.sections-divider {
+  height: 3rem;
+  background: linear-gradient(to bottom, var(--brand-50), var(--color-bg));
+}
+
+.sticky-shadow {
+  box-shadow: var(--shadow-sticky);
+}
+
+/* Scroll progress: hidden where scroll timelines are not supported. */
+.scroll-progress {
+  display: none;
+  height: 2px;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  background: linear-gradient(90deg, var(--brand-500), var(--accent-500), var(--sky-500));
+}
+
+@supports (animation-timeline: scroll()) {
+  .scroll-progress {
+    display: block;
+    animation: scroll-progress linear both;
+    animation-timeline: scroll();
+    will-change: transform;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-lift,
+  .motion-lift img,
+  .motion-press,
+  .motion-shimmer::after,
+  .motion-shimmer:hover::after,
+  .link-underline::after {
+    transition: none !important;
+  }
+
+  .motion-lift:hover,
+  .motion-lift:hover img,
+  .motion-press:active {
+    transform: none !important;
+  }
+
+  .motion-shimmer::after,
+  .motion-shimmer:hover::after {
+    transform: translateX(-110%) !important;
+  }
+
+  .motion-float,
+  .motion-gradient,
+  .hero-slide,
+  .scroll-progress {
+    animation: none !important;
+    transform: none !important;
+    will-change: auto !important;
+  }
+
+  .scroll-progress {
+    display: none;
+  }
+
+  .sections-divider {
+    height: 1.5rem;
   }
 }

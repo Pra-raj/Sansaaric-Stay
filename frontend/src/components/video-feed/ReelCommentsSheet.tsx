@@ -47,7 +47,7 @@ export function ReelCommentsSheet({
   /** The endpoint answered 404/405/501; hide the feature for the session. */
   onUnavailable: () => void;
 }) {
-  const { isLoggedIn, user } = useAuth();
+  const { status, user } = useAuth();
   const { openLogin } = useAuthModal();
 
   const [comments, setComments] = useState<ReelComment[] | null>(null);
@@ -146,7 +146,7 @@ export function ReelCommentsSheet({
     event.preventDefault();
     const body = text.trim();
     if (!body || sending) return;
-    if (!isLoggedIn) {
+    if (status !== "authenticated") {
       openLogin();
       return;
     }
@@ -365,7 +365,7 @@ export function ReelCommentsSheet({
 
         {!unavailable && (
           <div className="shrink-0 border-t border-border/20 px-5 py-3">
-            {isLoggedIn ? (
+            {status === "authenticated" ? (
               <form onSubmit={submit}>
                 <label htmlFor="reel-comment-input" className="sr-only">
                   Add a comment
@@ -405,7 +405,7 @@ export function ReelCommentsSheet({
                   {text.length}/{MAX_COMMENT}
                 </p>
               </form>
-            ) : (
+            ) : status === "anonymous" ? (
               <button
                 type="button"
                 onClick={openLogin}
@@ -413,7 +413,7 @@ export function ReelCommentsSheet({
               >
                 Log in to comment
               </button>
-            )}
+            ) : null}
           </div>
         )}
       </div>

@@ -1,20 +1,48 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth-context";
 import { useAuthModal } from "@/lib/auth-modal-context";
 import { useChat } from "@/lib/chat-context";
 import { Button } from "@/components/ui/Button";
+import { guestPriceLabel, hasHotelPrice } from "@/lib/hotel-price";
 import type { Hotel } from "@/types";
 import { useRouter } from "next/navigation";
 
 export function HotelBookingAside({ hotel }: { hotel: Hotel }) {
   const router = useRouter();
-  const { isLoggedIn } = useAuth();
+  const { status } = useAuth();
   const { openLogin } = useAuthModal();
   const { open: openChat } = useChat();
+  const loggedIn = status === "authenticated";
+  const asideRef = useRef<HTMLElement | null>(null);
+  const [stuck, setStuck] = useState(false);
+
+  // Shadow only while the card is actually stuck. Scroll/resize stay passive
+  // and are coalesced into one animation frame so this never fights scrolling.
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const node = asideRef.current;
+      if (!node) return;
+      setStuck(node.getBoundingClientRect().top <= 96);
+    };
+    const onScroll = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+    };
+  }, []);
 
   function handleBookNow() {
-    if (!isLoggedIn) {
+    if (!loggedIn) {
       openLogin();
       return;
     }
@@ -22,15 +50,30 @@ export function HotelBookingAside({ hotel }: { hotel: Hotel }) {
   }
 
   return (
-    <aside className="h-fit space-y-4 rounded-card border border-border/10 bg-surface p-5 lg:sticky lg:top-24">
+    <aside
+      ref={asideRef}
+      className={`h-fit space-y-4 rounded-card border border-border/10 bg-surface p-5 lg:sticky lg:top-24 ${
+        stuck ? "sticky-shadow" : ""
+      }`}
+    >
       <p className="text-lg font-semibold">
-        NPR {hotel.startingPrice.toLocaleString()}
-        <span className="text-sm font-normal text-ink-soft"> / night</span>
+        {guestPriceLabel(hotel.startingPrice)}
+        {hasHotelPrice(hotel.startingPrice) && (
+          <span className="text-sm font-normal text-ink-soft"> / night</span>
+        )}
       </p>
-      <Button fullWidth onClick={handleBookNow}>
-        {isLoggedIn ? "Book now" : "Log in to book"}
+      <Button
+        fullWidth
+        onClick={handleBookNow}
+        disabled={status === "loading"}
+      >
+        {status === "loading"
+          ? "Loading…"
+          : loggedIn
+            ? "Book now"
+            : "Log in to book"}
       </Button>
-      {!isLoggedIn && (
+      {status === "anonymous" && (
         <p className="text-xs text-ink-soft">
           Log in required to book — browsing is always free.
         </p>

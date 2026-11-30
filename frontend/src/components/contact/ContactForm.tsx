@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
 import { Send } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
@@ -13,15 +14,48 @@ interface FormErrors {
 
 const NAME_MAX = 80;
 const MESSAGE_MAX = 2000;
+const LIST_PROPERTY_MESSAGE =
+  "Hi Sansaaric Stay, I would like to list my property. Property name: , location: , number of rooms: ";
 
 /**
  * No backend call: the message is opened in WhatsApp with the text already
  * filled in, so the guest can review it before sending.
  */
 export function ContactForm() {
+  const searchParams = useSearchParams();
+  const topic = searchParams.get("topic");
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
   const [errors, setErrors] = useState<FormErrors>({});
+  const messageRef = useRef<HTMLTextAreaElement | null>(null);
+  const handledKeyRef = useRef("");
+
+  useEffect(() => {
+    const hash = typeof window !== "undefined" ? window.location.hash : "";
+    const wantsListProperty = topic === "list-property" || hash === "#message";
+    if (!wantsListProperty) return;
+    const key = `${topic ?? ""}|${hash}`;
+    if (handledKeyRef.current === key) return;
+    handledKeyRef.current = key;
+
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const section = document.getElementById("message");
+    section?.scrollIntoView({ behavior: prefersReducedMotion ? "auto" : "smooth", block: "start" });
+
+    const card = messageRef.current?.closest<HTMLElement>("[data-contact-card]");
+    if (card) {
+      card.classList.remove("contact-form-highlight");
+      // Restart animation if needed.
+      void card.offsetWidth;
+      card.classList.add("contact-form-highlight");
+      window.setTimeout(() => card.classList.remove("contact-form-highlight"), 1800);
+    }
+
+    setMessage((current) => (current.trim() ? current : LIST_PROPERTY_MESSAGE));
+    window.requestAnimationFrame(() => {
+      messageRef.current?.focus({ preventScroll: true });
+    });
+  }, [topic]);
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -75,6 +109,7 @@ export function ContactForm() {
           Message
         </label>
         <textarea
+          ref={messageRef}
           id="contact-message"
           rows={5}
           value={message}

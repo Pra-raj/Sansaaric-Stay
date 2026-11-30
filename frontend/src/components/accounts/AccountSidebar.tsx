@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Avatar } from "../ui/Avatar";
+import { ThemeToggle } from "../ui/ThemeToggle";
 import type { AuthUser } from "../../lib/auth-context";
 
 interface AccountSidebarProps {
@@ -38,7 +39,19 @@ export function AccountSidebar({ user }: AccountSidebarProps) {
             </Link>
           )
         })}
+        {user.role === "admin" && (
+          <Link
+            href="/admin"
+            className="block rounded-lg px-3 py-2 text-ink-soft hover:bg-bg"
+          >
+            Admin panel
+          </Link>
+        )}
       </nav>
+      <div className="flex items-center justify-between rounded-lg px-3 py-1 text-sm font-medium text-ink-soft">
+        Theme
+        <ThemeToggle />
+      </div>
     </aside>
   );
 }

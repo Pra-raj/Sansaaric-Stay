@@ -3,7 +3,9 @@
 import { useMemo, useState } from "react";
 import { FilterPanel, type Filters } from "./FilterPanel";
 import RecommendationCard from "./RecommendationCard";
+import { RevealList } from "@/components/ui/Reveal";
 import { matchesLocation } from "@/lib/hotel-filter";
+import { hasHotelPrice } from "@/lib/hotel-price";
 import type { Hotel } from "@/types";
 
 const sortOptions = [
@@ -44,7 +46,12 @@ export function SearchExperience({
     let filtered = hotels.filter((hotel) => {
       if (!matchesLocation(hotel, locationQuery)) return false;
 
-      if (min !== null && hotel.startingPrice < min) return false;
+      if (
+        min !== null &&
+        hasHotelPrice(hotel.startingPrice) &&
+        hotel.startingPrice < min
+      )
+        return false;
       if (max !== null && hotel.startingPrice > max) return false;
       if (
         filters.propertyTypes.length > 0 &&
@@ -92,7 +99,7 @@ export function SearchExperience({
             onClick={() => setShowFilters((open) => !open)}
             aria-expanded={showFilters}
             aria-controls="search-filters"
-            className="flex w-full items-center justify-between rounded-card border border-black/5 bg-surface px-5 py-3 text-sm font-semibold md:hidden"
+            className="motion-press flex w-full items-center justify-between rounded-card border border-border/10 bg-surface px-5 py-3 text-sm font-semibold md:hidden"
           >
             <span>
               Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
@@ -117,11 +124,14 @@ export function SearchExperience({
         </div>
 
         {results.length > 0 ? (
-          <div className="grid min-w-0 flex-1 grid-cols-1 content-start gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <RevealList
+            className="grid min-w-0 flex-1 grid-cols-1 content-start gap-5 sm:grid-cols-2 lg:grid-cols-3"
+            itemClassName="h-full"
+          >
             {results.map((hotel) => (
               <RecommendationCard key={hotel.id} hotel={hotel} />
             ))}
-          </div>
+          </RevealList>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center rounded-card border border-dashed border-border/10 py-20 text-center">
             <p className=" text-lg font-semibold">

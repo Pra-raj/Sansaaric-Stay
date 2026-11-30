@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { ContactHero } from "@/components/contact/ContactHero";
 import { ContactCards } from "@/components/contact/ContactCards";
@@ -17,15 +18,17 @@ export default function ContactPage() {
       <ContactHero />
       <ContactCards />
 
-      <section className="pb-16 pt-10 sm:pb-20">
+      <section id="message" className="scroll-mt-24 pb-16 pt-10 sm:pb-20">
         <div className="mx-auto grid max-w-6xl gap-8 px-4 lg:grid-cols-2">
           <Reveal>
-            <div className="rounded-card border border-border bg-surface p-5 shadow-sm sm:p-6">
+            <div data-contact-card className="rounded-card border border-border bg-surface p-5 shadow-sm sm:p-6">
               <h2 className="text-xl font-semibold tracking-tight">Send us a message</h2>
               <p className="mb-5 mt-1 text-sm text-ink-soft">
                 Tell us what you need. We&apos;ll continue the conversation on WhatsApp.
               </p>
-              <ContactForm />
+              <Suspense fallback={null}>
+                <ContactForm />
+              </Suspense>
             </div>
           </Reveal>
 

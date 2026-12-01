@@ -3,7 +3,7 @@
 import logging
 import time
 
-logger = logging.getLogger("chat.request")
+logger = logging.getLogger("sansaaric.request")
 
 
 class RequestLoggingMiddleware:

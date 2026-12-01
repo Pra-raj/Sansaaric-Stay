@@ -6,6 +6,7 @@ Cohere rerank -> Groq answer with numbered sources -> (answer, citations).
 
 import logging
 import os
+import re
 import threading
 import time
 from collections import defaultdict
@@ -40,9 +41,14 @@ GROQ_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 )
 
+# Quality-first order. The pool probes all of these once and pins to the
+# first successful entry in this list; rotation only happens on transient
+# network errors, never on quality, so an alive-but-weak model monopolizes
+# every turn. The strongest model must therefore be listed first; weaker
+# candidates remain as overflow/backstops.
 DEFAULT_MODELS = [
-    "qwen/qwen3.8-27b",
     "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
 ]
 
 REFORMULATION_PROMPT = """Given a chat history and a follow-up question, rephrase the \
@@ -159,6 +165,12 @@ def normalize_answer(answer):
 
 
 def extract_text(content):
+    """Extract text from a model response without ever repr-ing an object.
+
+    Providers normally return ``str`` content, but multi-part content blocks
+    are common. The previous ``str(content)`` fallback turned a stray
+    ``AIMessage`` into its full Python repr, which then reached the guest.
+    """
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -167,7 +179,124 @@ def extract_text(content):
             for block in content
             if isinstance(block, dict) and block.get("type") == "text"
         )
-    return str(content)
+    if isinstance(content, (int, float)):
+        return str(content)
+    inner = getattr(content, "content", None)
+    if inner is not None and inner is not content:
+        return extract_text(inner)
+    return ""
+
+
+# Never let a serialized model object reach a guest. This is the last line of
+# defence for both the agent and the legacy doc-RAG paths.
+_SERIALIZED_MESSAGE_MARKERS = (
+    "additional_kwargs=",
+    "response_metadata=",
+    "lc_run--",
+    "aimessage(",
+)
+
+
+def is_serialized_message(text):
+    low = (text or "").lower()
+    return any(marker in low for marker in _SERIALIZED_MESSAGE_MARKERS)
+
+
+# ---- Grounding validation ---------------------------------------------------
+
+_MONEY_TOKEN_RE = re.compile(
+    r"(?:USD|NPR|Rs\.?|\$)\s?\d[\d,]*(?:\.\d{1,2})?"
+    r"|\b\d[\d,]*(?:\.\d{1,2})?\s?(?:USD|NPR|Rs\.?|\$)\b"
+    r"|\b\d[\d,]*(?:\.\d{1,2})?\s?(?:per\s+night|/night|nightly)\b"
+)
+_NUMBER_STRIP_RE = re.compile(r'[\s,"\'$]')
+
+GROUNDING_REMINDER = (
+    "\n\nSTRICT GROUNDING RULE: Only state facts explicitly present in the CONTEXT above. "
+    "Do not invent property names, rates, availability, or any other details. "
+    "If the context does not contain the answer, say so directly."
+)
+
+
+def _money_toks(answer):
+    return _MONEY_TOKEN_RE.findall(answer or "")
+
+
+def _property_name_pattern(name):
+    return re.compile(
+        r"(?<![A-Za-z0-9])" + re.escape(str(name)) + r"(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+_PROPERTY_SUFFIX_RE = re.compile(
+    r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+"
+    r"(?:Lodge|Resort|Hotel|Homestay|Villa|Guesthouse|Hostel|"
+    r"Apartment|Cottage|Retreat|Haven|House|Inn))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_property_names(text):
+    """Extract capitalized phrases that look like property names (end in a
+    property-type suffix such as Lodge, Resort, Hotel, etc.)."""
+    names = set()
+    for match in _PROPERTY_SUFFIX_RE.finditer(text or ""):
+        names.add(match.group(1))
+    return names
+
+
+def _ungrounded_rag_answer(answer, context_text):
+    """True when the answer makes claims not anchored in the retrieved context.
+
+    Checks that every money/price token and every property name mentioned in
+    the answer also appears in the context, and that inventory/availability
+    claims are supported by context language.
+    """
+    anchor = _NUMBER_STRIP_RE.sub("", context_text or "")
+
+    # Money tokens must appear in context.
+    for token in _money_toks(answer):
+        number = re.sub(r"[^\d.]", "", token)
+        if number and number not in anchor:
+            return True
+
+    # Property names mentioned in the answer must appear in context.
+    answer_names = _extract_property_names(answer)
+    if answer_names:
+        if not any(
+            _property_name_pattern(name).search(context_text or "")
+            for name in answer_names
+        ):
+            return True
+
+    # Inventory/availability claims need context support.
+    low = (answer or "").lower()
+    if re.search(
+        r"\b(?:available|unavailable|sold\s+out|vacanc(?:y|ies)|units?\s+left|"
+        r"per\s+night|/night|nightly|sleeps?\s+\d)\b",
+        low,
+    ):
+        context_low = (context_text or "").lower()
+        if not re.search(
+            r"\b(?:available|unavailable|sold\s+out|vacanc(?:y|ies)|units?\s+left|"
+            r"per\s+night|/night|nightly|sleeps?\s+\d)\b",
+            context_low,
+        ):
+            return True
+
+    return False
+
+
+def guard_answer(answer):
+    """Coerce the wire contract: only a clean string may leave the chat layer."""
+    if not isinstance(answer, str):
+        logger.error("Blocked non-string answer of type %s", type(answer).__name__)
+        return GEN_ERROR
+    if is_serialized_message(answer):
+        logger.error("Blocked serialized model message from reaching the guest")
+        return NO_INFO_MESSAGE
+    return normalize_answer(answer)
 
 
 TRANSIENT_STATUS_CODES = {429, 502, 503, 504}
@@ -262,11 +391,10 @@ class ModelPool:
     def invoke_text(self, messages, max_tokens=None):
         for _ in range(self.MAX_INVOKE_ATTEMPTS):
             try:
-                text = extract_text(
-                    self._run(
-                        lambda: self.current.invoke(messages, max_tokens=max_tokens)
-                    )
-                ).strip()
+                message = self._run(
+                    lambda: self.current.invoke(messages, max_tokens=max_tokens)
+                )
+                text = extract_text(message).strip()
             except Exception:
                 return None
             if text:
@@ -274,6 +402,20 @@ class ModelPool:
             if not self._rotate():
                 break
         return None
+
+    def invoke_tools(self, messages, tools, max_tokens=None):
+        """One tool-capable LLM turn.
+
+        Like invoke but binds the OpenAI-format tool schemas (agent loop needs
+        the raw AIMessage to branch on .tool_calls). bind_tools is rebuilt per
+        call so a rotated model instance carries the schemas too; the _run
+        rotation and MAX_INVOKE_ATTEMPTS cap apply unchanged.
+        """
+        return self._run(
+            lambda: self.current.bind_tools(tools).invoke(
+                messages, max_tokens=max_tokens
+            )
+        )
 
     def invoke(self, messages, max_tokens=None):
         return self._run(
@@ -531,7 +673,7 @@ def retrieve(question, history):
     return search_query, docs
 
 
-def generate_answer(question, context):
+def generate_answer(question, context, docs=None):
     prompt = ANSWER_PROMPT.format(question=question, context=context)
     try:
         answer = get_model_pool().invoke_text(
@@ -541,7 +683,35 @@ def generate_answer(question, context):
             ],
             max_tokens=MAX_TOKENS_ANSWER,
         )
-        return normalize_answer(answer or GEN_UNAVAILABLE)
+        answer = guard_answer(answer or GEN_UNAVAILABLE)
+
+        # Grounding validation: ensure claims are anchored in retrieved context.
+        if docs and not is_no_answer(answer):
+            context_text = "\n".join(doc.page_content or "" for doc in docs)
+            if _ungrounded_rag_answer(answer, context_text):
+                # Regen once with a stronger grounding reminder.
+                grounding_context = context + GROUNDING_REMINDER
+                grounding_prompt = ANSWER_PROMPT.format(
+                    question=question, context=grounding_context
+                )
+                regen = get_model_pool().invoke_text(
+                    [
+                        SystemMessage(content=SANSAARIC_SYSTEM_MESSAGE),
+                        HumanMessage(content=grounding_prompt),
+                    ],
+                    max_tokens=MAX_TOKENS_ANSWER,
+                )
+                regen = guard_answer(regen or GEN_UNAVAILABLE)
+                if regen and not is_no_answer(regen):
+                    if not _ungrounded_rag_answer(regen, context_text):
+                        answer = regen
+                    else:
+                        # Still ungrounded after regen — fall back to no-info.
+                        answer = NO_INFO_MESSAGE
+                elif is_no_answer(regen):
+                    answer = regen
+
+        return answer
     except Exception:
         return GEN_ERROR
 
@@ -607,7 +777,7 @@ def answer_question(question, history):
         return NO_DOCUMENTS_MESSAGE, []
 
     _, docs = retrieve(question, history)
-    answer = generate_answer(question, build_context(docs))
+    answer = generate_answer(question, build_context(docs), docs=docs)
 
     if is_no_answer(answer):
         citations = []

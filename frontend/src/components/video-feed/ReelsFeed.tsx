@@ -9,7 +9,7 @@ import {
   getReels,
   isReelsFeatureUnavailable,
   likeReel,
-  recordReelView,
+  trackReelEvent,
   unlikeReel,
 } from "@/lib/api-client";
 import type { Reel } from "@/types";
@@ -31,6 +31,9 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
   const videoRefs = useRef(new Map<string, HTMLVideoElement>());
   const likeBusy = useRef(new Set<string>());
   const viewed = useRef(new Set<string>());
+  const impressed = useRef(new Set<string>());
+  const completed = useRef(new Set<string>());
+  const previousActive = useRef<string | null>(null);
   // Interactions (like/comment count) live here so fresh server props still win.
   const [overrides, setOverrides] = useState<Record<string, ReelOverride>>({});
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -50,6 +53,9 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
 
   // Before the observer reports anything, the first reel is the active one.
   const currentId = activeId ?? items[0]?.id ?? null;
+  // Engagement is stored against the hotel id (reel_id == hotel_id in the
+  // ranking engine), not the video id used as the UI key.
+  const currentItemId = items.find((reel) => reel.id === currentId)?.hotelId || currentId;
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 1023px)");
@@ -91,6 +97,13 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
       cancelled = true;
     };
   }, [isLoggedIn]);
+
+  // Track one impression per reel per session when it becomes active.
+  useEffect(() => {
+    if (!currentItemId || impressed.current.has(currentItemId)) return;
+    impressed.current.add(currentItemId);
+    trackReelEvent(currentItemId, "impression", { surface: "feed" });
+  }, [currentItemId]);
 
   useEffect(() => {
     const root = feedRef.current;
@@ -136,12 +149,27 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     }
   }, [currentId, muted, pauseForSheet]);
 
-  // Count one view per reel per session; failures are ignored by the API helper.
+  // Count one view per reel per session through the tracked-event intake;
+  // the old /reels/{id}/view endpoint does not exist on the backend.
   useEffect(() => {
-    if (!currentId || viewed.current.has(currentId)) return;
-    viewed.current.add(currentId);
-    recordReelView(currentId);
-  }, [currentId]);
+    if (!currentItemId || viewed.current.has(currentItemId)) return;
+    viewed.current.add(currentItemId);
+    trackReelEvent(currentItemId, "view", { surface: "feed" });
+  }, [currentItemId]);
+
+  // Leaving a watched-but-unfinished reel is negative feedback (registry `skip`).
+  useEffect(() => {
+    const previous = previousActive.current;
+    if (
+      previous &&
+      previous !== currentItemId &&
+      viewed.current.has(previous) &&
+      !completed.current.has(previous)
+    ) {
+      trackReelEvent(previous, "skip", { surface: "feed" });
+    }
+    previousActive.current = currentItemId;
+  }, [currentItemId]);
 
   const handleCommentsUnavailable = useCallback(() => {
     setCommentsAvailable(false);
@@ -162,6 +190,7 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     setOverrides((current) => ({
       ...current,
       [reel.id]: {
+        ...current[reel.id],
         likedByMe: !wasLiked,
         likes:
           previousLikes === undefined
@@ -171,10 +200,17 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     }));
 
     try {
-      const count = wasLiked ? await unlikeReel(reel.id) : await likeReel(reel.id);
+      // Likes are addressed by the reel's hotel id, like the backend routes.
+      const hotelId = reel.hotelId || reel.id;
+      const count = wasLiked ? await unlikeReel(hotelId) : await likeReel(hotelId);
+      // Only record engagement the backend actually accepted.
+      if (!wasLiked) {
+        trackReelEvent(hotelId, "like", { surface: "feed" });
+      }
       setOverrides((current) => ({
         ...current,
         [reel.id]: {
+          ...current[reel.id],
           likedByMe: !wasLiked,
           likes: Number.isFinite(count) ? count : previousLikes,
         },
@@ -182,7 +218,7 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     } catch (err) {
       setOverrides((current) => ({
         ...current,
-        [reel.id]: { likedByMe: wasLiked, likes: previousLikes },
+        [reel.id]: { ...current[reel.id], likedByMe: wasLiked, likes: previousLikes },
       }));
       if (isReelsFeatureUnavailable(err)) setLikeAvailable(false);
     } finally {
@@ -190,13 +226,14 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
     }
   }
 
-  function changeCommentCount(reelId: string, delta: number) {
-    const reel = items.find((item) => item.id === reelId);
+  function changeCommentCount(hotelId: string, delta: number) {
+    // `commentsReelId` is a hotel id; overrides are keyed by the reel's video id.
+    const reel = items.find((item) => item.hotelId === hotelId || item.id === hotelId);
     if (!reel || reel.comments === undefined) return;
     const nextCount = Math.max(0, reel.comments + delta);
     setOverrides((current) => ({
       ...current,
-      [reelId]: { ...current[reelId], comments: nextCount },
+      [reel.id]: { ...current[reel.id], comments: nextCount },
     }));
   }
 
@@ -253,6 +290,14 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
                 loop
                 playsInline
                 preload={isActive ? "auto" : "metadata"}
+                onTimeUpdate={(event) => {
+                  const video = event.currentTarget;
+                  if (!video.duration || video.currentTime / video.duration < 0.9) return;
+                  const id = reel.hotelId || reel.id;
+                  if (completed.current.has(id)) return;
+                  completed.current.add(id);
+                  trackReelEvent(id, "complete", { surface: "feed" });
+                }}
                 className="absolute inset-0 h-full w-full object-cover"
               />
 
@@ -304,7 +349,7 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
                   {commentsAvailable && (
                     <button
                       type="button"
-                      onClick={() => setCommentsReelId(reel.id)}
+                      onClick={() => setCommentsReelId(reel.hotelId || reel.id)}
                       aria-label={`Comments${
                         reel.comments !== undefined ? `, ${reel.comments}` : ""
                       }`}
@@ -342,6 +387,11 @@ export function ReelsFeed({ reels, failed = false }: { reels: Reel[]; failed?: b
                 {reel.hotelId && (
                   <Link
                     href={`/hotels/${reel.hotelId}`}
+                    onClick={() => {
+                      trackReelEvent(reel.hotelId, "click_hotel", {
+                        surface: "feed",
+                      });
+                    }}
                     className="mt-2 inline-flex items-center justify-center rounded-full bg-white px-4 py-2 text-sm font-semibold text-black transition-colors hover:bg-white/90"
                   >
                     View stay

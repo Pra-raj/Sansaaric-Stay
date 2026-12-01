@@ -17,6 +17,8 @@ from rest_framework.views import APIView
 from api.permissions import IsStaff
 from api.serializers import DetailErrorSerializer
 
+from . import agent
+from .agent import run_agent
 from .models import Conversation, Message
 from .router import RAG, classify, concierge_reply
 from .serializers import (
@@ -28,12 +30,15 @@ from .serializers import (
 )
 from .services import (
     NO_DOCUMENTS_MESSAGE,
+    NO_INFO_MESSAGE,
     answer_question,
     build_context,
     cache_answer,
     cached_answer,
     citation_list,
+    guard_answer,
     is_no_answer,
+    is_serialized_message,
     normalize_answer,
     retrieve,
     stream_answer_text,
@@ -198,6 +203,10 @@ def _parse_chat_body(request):
     if conversation_id not in (None, ""):
         if not str(conversation_id).isdigit() or int(conversation_id) <= 0:
             return None, {"error": "conversation_id must be a positive integer."}
+    hotel_id = body.get("hotel_id")
+    if hotel_id not in (None, ""):
+        if not str(hotel_id).isdigit() or int(hotel_id) <= 0:
+            return None, {"error": "hotel_id must be a positive integer."}
     return {
         "message": message,
         "conversation_id": body.get("conversation_id"),
@@ -205,6 +214,7 @@ def _parse_chat_body(request):
         "name": (body.get("name") or "").strip()[:255],
         "email": (body.get("email") or "").strip()[:254],
         "phone": (body.get("phone") or "").strip()[:32],
+        "hotel_id": int(hotel_id) if hotel_id not in (None, "") else None,
     }, None
 
 
@@ -436,14 +446,26 @@ def api_chat(request):
         # Greetings, thanks, booking nudges, etc. resolve deterministically —
         # no retrieval or LLM call, and never cached (replies are personalized).
         intent = classify(payload["message"])
+        mode = None
         if intent != RAG:
             answer = concierge_reply(intent, conversation)
             citations = []
+        elif agent.enabled():
+            # Agent path (docs/DESIGN-AGENT.md §8): live-inventory tools +
+            # knowledge-base retrieval in one loop. Not cached — the answer can
+            # quote live rates, and a stale cached price is worse than an
+            # extra LLM call (§3.7).
+            result = run_agent(
+                payload["message"], history, conversation,
+                hotel_id=payload.get("hotel_id"),
+            )
+            answer, citations, mode = result.answer, result.citations, result.path
         else:
-            # History-free questions (FAQ-style) can be served from the answer
-            # cache; follow-up turns are context-dependent and bypass it. The
-            # corpus existence check runs first so a "no documents" message is
-            # never cached (or served stale after training).
+            # Legacy doc-RAG (kill switch / tool-provider failure). Unchanged
+            # behavior: history-free questions (FAQ-style) can be served from
+            # the answer cache; follow-up turns bypass it. The corpus
+            # existence check runs first so a "no documents" message is never
+            # cached (or served stale after training).
             cacheable = not history
             cached = None
             if cacheable:
@@ -458,6 +480,8 @@ def api_chat(request):
                 if cacheable and answer != NO_DOCUMENTS_MESSAGE and not is_no_answer(answer):
                     cache_answer(payload["message"], answer, citations)
 
+        # Wire contract: the guest must only ever receive a clean string.
+        answer = guard_answer(answer)
         Message.objects.create(
             conversation=conversation,
             role="assistant",
@@ -480,6 +504,7 @@ def api_chat(request):
             "conversation_id": conversation.pk,
             "answer": answer,
             "citations": citations,
+            **({"mode": mode} if mode else {}),
         }
     )
 
@@ -562,6 +587,30 @@ def api_chat_stream(request):
                 )
                 return
 
+            if agent.enabled():
+                # Agent path (docs/DESIGN-AGENT.md §8): the loop runs buffered,
+                # mirroring today's profile (retrieve() already blocks the
+                # generator before the first token). The final answer is then
+                # emitted through the unchanged token/done frame contract.
+                result = run_agent(
+                    question, history, conversation,
+                    hotel_id=payload.get("hotel_id"),
+                )
+                answer = guard_answer(result.answer)
+                citations = result.citations
+                for text in agent.chunk_for_sse(answer):
+                    yield sse({"type": "token", "text": text})
+                yield sse(
+                    {
+                        "type": "done",
+                        "conversation_id": conversation_id,
+                        "answer": answer,
+                        "citations": citations,
+                        "mode": result.path,
+                    }
+                )
+                return
+
             from document_ingestion.models import Chunk
 
             if not Chunk.objects.filter(document__status="ready").exists():
@@ -581,6 +630,7 @@ def api_chat_stream(request):
             cached = cached_answer(question) if cacheable else None
             if cached is not None:
                 answer, citations = cached
+                answer = guard_answer(answer)
                 yield sse(
                     {
                         "type": "done",
@@ -595,11 +645,19 @@ def api_chat_stream(request):
             context = build_context(docs)
 
             parts = []
+            leaked = False
             for delta in stream_answer_text(question, context):
+                # A serialized model object must never reach a token frame.
+                if is_serialized_message(delta):
+                    leaked = True
+                    logger.error(
+                        "Blocked serialized model message from the guest stream"
+                    )
+                    break
                 parts.append(delta)
                 # §5 SSE contract: the token payload key is "text".
                 yield sse({"type": "token", "text": delta})
-            answer = normalize_answer("".join(parts))
+            answer = NO_INFO_MESSAGE if leaked else guard_answer("".join(parts))
 
             citations = (
                 []

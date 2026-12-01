@@ -273,7 +273,7 @@ class PublicMediaApiTests(TestCase):
         client.force_authenticate(user=self.owner)
         self.assertEqual(client.get(f"/api/hotels/{draft.pk}/media").status_code, 200)
 
-    def test_reels_only_published_with_video_newest_first(self):
+    def test_reels_only_published_with_video(self):
         from rooms.models import Room
 
         Room.objects.create(
@@ -305,13 +305,15 @@ class PublicMediaApiTests(TestCase):
         HotelVideo.objects.filter(pk=new.pk).update(created_at=timezone.now())
 
         body = self.client.get("/api/reels").json()
-        self.assertEqual(body["count"], 2)
-        self.assertEqual([row["id"] for row in body["results"]], [new.id, old.id])
-        self.assertEqual(body["results"][1]["location"], "Pokhara, Gandaki")
-        self.assertEqual(body["results"][1]["min_price"], 2500.0)
-        self.assertNotIn(no_video.id, [row["hotel_id"] for row in body["results"]])
+        self.assertEqual(body["strategy"], "popular")
+        self.assertTrue(body["cold_start"])
+        result_ids = [row["hotel_id"] for row in body["results"]]
+        self.assertIn(new.hotel_id, result_ids)
+        self.assertIn(old.hotel_id, result_ids)
+        self.assertNotIn(no_video.id, result_ids)
+        self.assertNotIn(draft.id, result_ids)
 
-    def test_reels_pagination(self):
+    def test_reels_limit(self):
         for index in range(3):
             hotel = Hotel.objects.create(
                 owner=self.owner, name=f"Reel {index}", property_type="hotel",
@@ -320,9 +322,10 @@ class PublicMediaApiTests(TestCase):
             HotelVideo.objects.create(
                 hotel=hotel, file=SimpleUploadedFile(f"r{index}.mp4", b"v"),
             )
-        body = self.client.get("/api/reels?page=2&page_size=2").json()
-        self.assertEqual(body["count"], 3)
-        self.assertEqual(len(body["results"]), 1)
+        body = self.client.get("/api/reels?limit=2").json()
+        self.assertEqual(len(body["results"]), 2)
+        self.assertEqual(body["strategy"], "popular")
+        self.assertTrue(body["cold_start"])
 
 
 @override_settings(STORAGES=TEST_STORAGES)

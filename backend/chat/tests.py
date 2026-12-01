@@ -11,11 +11,12 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.db import connections
-from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
 
 from document_ingestion.models import Chunk, ReferenceDocument
 
@@ -31,6 +32,7 @@ from .services import (
     cached_answer,
     citation_list,
     extract_text,
+    guard_answer,
     is_no_answer,
     normalize_answer,
     rerank,
@@ -117,6 +119,38 @@ class ServicesUnitTests(SimpleTestCase):
         self.assertEqual(extract_text(blocks), "a\nb")
         self.assertEqual(extract_text(123), "123")
 
+    def test_extract_text_never_reprs_a_message_object(self):
+        # Regression: an AIMessage passed to extract_text used to fall through
+        # to str(content), leaking the full Python repr to the guest.
+        message = AIMessage(content="Checkout is at 11 AM.")
+        self.assertEqual(extract_text(message), "Checkout is at 11 AM.")
+        nested = AIMessage(content=[{"type": "text", "text": "clean text"}])
+        self.assertEqual(extract_text(nested), "clean text")
+        self.assertEqual(extract_text(object()), "")
+
+    def test_guard_answer_blocks_serialized_messages(self):
+        serialized = (
+            "content='I found a stay.' additional_kwargs={'refusal': None} "
+            "response_metadata={'token_usage': {}} id='lc_run--abc' "
+            "tool_calls=[] invalid_tool_calls=[]"
+        )
+        self.assertEqual(guard_answer(serialized), NO_INFO_MESSAGE)
+        self.assertEqual(guard_answer(None), services.GEN_ERROR)
+        self.assertEqual(
+            guard_answer("Checkout is at 11 AM."), "Checkout is at 11 AM."
+        )
+
+    def test_invoke_text_reads_message_content_not_repr(self):
+        pool = services.ModelPool.__new__(services.ModelPool)
+        pool.instances = [object()]
+        pool.idx = 0
+        pool._lock = threading.Lock()
+        message = AIMessage(content="Checkout is at 11 AM.")
+        with patch.object(services.ModelPool, "_run", return_value=message):
+            self.assertEqual(
+                pool.invoke_text([], max_tokens=10), "Checkout is at 11 AM."
+            )
+
     def test_rrf_fuse_orders_by_score(self):
         a = _fake_chunk(1, "one")
         b = _fake_chunk(2, "two")
@@ -202,44 +236,55 @@ class RetrievalFilterTests(TestCase):
 
 class RouterTests(SimpleTestCase):
     def test_greetings_short_only(self):
-        self.assertEqual(router.classify("hi"), router.GREETING)
-        self.assertEqual(router.classify("hello there"), router.GREETING)
-        self.assertEqual(router.classify("namaste"), router.GREETING)
-        self.assertEqual(router.classify("how are you?"), router.GREETING)
-        self.assertEqual(router.classify("k xa"), router.GREETING)
+        for question in ("hi", "hello there", "namaste", "how are you?", "k xa"):
+            self.assertEqual(router.classify(question), router.GREETING, question)
         # A greeting that leads into a real ask must not swallow the intent.
         self.assertEqual(
             router.classify("Hi, I want to book a night at Sunrise Lodge"),
-            router.BOOKING,
+            router.RAG,
         )
-        self.assertEqual(router.classify("hello there"), router.GREETING)
 
     def test_social_and_identity_intents(self):
-        self.assertEqual(router.classify("thank you so much"), router.THANKS)
-        self.assertEqual(router.classify("dhanyabad"), router.THANKS)
+        for question in ("thank you so much", "thanks!", "okay, thanks", "dhanyabad"):
+            self.assertEqual(router.classify(question), router.THANKS, question)
         self.assertEqual(router.classify("bye"), router.FAREWELL)
         self.assertEqual(router.classify("who are you?"), router.IDENTITY)
         self.assertEqual(router.classify("help"), router.IDENTITY)
 
-    def test_booking_and_out_of_scope(self):
-        self.assertEqual(
-            router.classify("is the mountain lodge available for 2 nights"),
-            router.BOOKING,
-        )
-        self.assertEqual(
-            router.classify("I'd like to book a stay."), router.BOOKING
-        )
-        self.assertEqual(
-            router.classify("may I book the sunrise lodge for two nights"),
-            router.BOOKING,
-        )
-        self.assertEqual(
-            router.classify("checking in on Friday for two nights"),
-            router.BOOKING,
-        )
+    def test_booking_and_availability_are_conversations(self):
+        # These need slots, history and tools — never a canned form.
+        for question in (
+            "is the mountain lodge available for 2 nights",
+            "I'd like to book a stay.",
+            "may I book the sunrise lodge for two nights",
+            "checking in on Friday for two nights",
+            "Yes, please check availability! We're two adults, checking in on "
+            "Friday, November 20, and checking out on Sunday, November 22.",
+        ):
+            self.assertEqual(router.classify(question), router.RAG, question)
         self.assertEqual(
             router.classify("do you arrange flights to Pokhara?"),
             router.OUT_OF_SCOPE,
+        )
+
+    def test_substantive_thanks_is_not_short_circuited(self):
+        question = (
+            "Okay, thanks for being honest. But honestly, I'm a little "
+            "disappointed. What if we increase our budget slightly to NPR 8,000 "
+            "per night? Could you expand the search to Sarangkot or nearby areas?"
+        )
+        self.assertEqual(router.classify(question), router.RAG)
+        self.assertEqual(
+            router.classify("thanks, but can you check availability?"),
+            router.RAG,
+        )
+        self.assertEqual(
+            router.classify(
+                "I already mentioned the property and dates. Lakeside Retreat "
+                "Pokhara, November 20–22, for 2 adults. Can you check those "
+                "details for me?"
+            ),
+            router.RAG,
         )
 
     def test_doc_questions_stay_rag(self):
@@ -284,8 +329,13 @@ class RequestLoggingMiddlewareTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
 
 
+@override_settings(CHAT_AGENT_ENABLED=False)
 class ContactCaptureTests(TestCase):
-    """api_chat must name conversations after the contact, not the question."""
+    """api_chat must name conversations after the contact, not the question.
+
+    Legacy pin: these cover conversation plumbing, not answer generation,
+    so they must never reach the (live) model pool.
+    """
 
     def setUp(self):
         _clear_cache()
@@ -378,6 +428,7 @@ class BackfillMigrationTests(TestCase):
         self.assertEqual(named.title, "Riya")
 
 
+@override_settings(CHAT_AGENT_ENABLED=False)
 class ChatApiTests(TestCase):
     def setUp(self):
         _clear_cache()
@@ -563,6 +614,7 @@ class ChatApiTests(TestCase):
         )
 
 
+@override_settings(CHAT_AGENT_ENABLED=False)
 class ChatIdentityTests(TestCase):
     """JWT identity on plain chat views, guest-thread claiming, logout lockout."""
 
@@ -683,6 +735,7 @@ class ChatIdentityTests(TestCase):
         self.assertEqual(Conversation.objects.get(pk=fresh_id).user, self.user)
 
 
+@override_settings(CHAT_AGENT_ENABLED=False)
 class ChatHistoryEventsTests(TestCase):
     """GET /api/chat/history + /api/chat/events ownership and payload shape."""
 
@@ -822,6 +875,7 @@ class ChatHistoryEventsTests(TestCase):
         )
 
 
+@override_settings(CHAT_AGENT_ENABLED=False)
 class ChatStreamTests(TestCase):
     def setUp(self):
         _clear_cache()

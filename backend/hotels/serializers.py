@@ -138,9 +138,11 @@ class AdminHotelWriteSerializer(serializers.Serializer):
     )
 
     def validate_location(self, value: str):
-        location = Location.objects.filter(name__iexact=value.strip()).first()
-        if location is None:
-            raise serializers.ValidationError("Unknown location.")
+        name = value.strip()
+        location, _created = Location.objects.get_or_create(
+            name__iexact=name,
+            defaults={"name": name},
+        )
         return location
 
     def validate_propertyType(self, value: str):

@@ -14,6 +14,7 @@ import { getSeedMedia, type HotelMedia } from "@/lib/seed-media";
 import { isMockAllowed } from "@/lib/admin-security";
 import { guestPriceLabel } from "@/lib/hotel-price";
 import { HotelReviewPrompt } from "@/components/hotel/HotelReviewPrompt";
+import { HotelViewTracker } from "@/components/hotel/HotelViewTracker";
 import { HotelGallery } from "@/components/hotel/HotelGallery";
 import { ReviewsSection } from "@/components/hotel/ReviewsSection";
 import { Reveal } from "@/components/ui/Reveal";
@@ -104,6 +105,7 @@ export default async function HotelDetailPage({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
+      <HotelViewTracker hotelId={hotel.id} />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{

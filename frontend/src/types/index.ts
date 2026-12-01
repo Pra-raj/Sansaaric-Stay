@@ -118,6 +118,8 @@ export interface ReelComment {
   authorName: string;
   /** Only the staff comment list sends an email address. */
   authorEmail?: string;
+  /** Set by the backend so guests can delete their own older comments. */
+  isOwn?: boolean;
 }
 
 /**

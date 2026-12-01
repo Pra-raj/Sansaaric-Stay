@@ -1,18 +1,38 @@
 "use client";
 
+import { useEffect } from "react";
 import type { Hotel } from "@/types";
 import Link from "next/link";
+import { trackEvent } from "@/lib/api-client";
 import { useSaved } from "@/lib/saved-context";
 import { HotelCoverImage } from "@/components/hotel/HotelCoverImage";
 import { guestPriceLabel, hasHotelPrice } from "@/lib/hotel-price";
 
-function RecommendationCard({ hotel }: { hotel: Hotel }) {
+// Survives filter-driven unmount/remount so one card emits one impression.
+const impressed = new Set<string>();
+
+function RecommendationCard({
+  hotel,
+  surface = "search",
+}: {
+  hotel: Hotel;
+  surface?: string;
+}) {
   const { isSaved, toggleSaved } = useSaved();
   const saved = isSaved(hotel.id);
+
+  useEffect(() => {
+    if (impressed.has(hotel.id)) return;
+    impressed.add(hotel.id);
+    void trackEvent("hotel", hotel.id, "impression", { source_surface: surface });
+  }, [hotel.id, surface]);
 
   return (
     <Link
       href={`/hotels/${hotel.id}`}
+      onClick={() => {
+        void trackEvent("hotel", hotel.id, "click", { source_surface: surface });
+      }}
       className="motion-lift group flex h-full flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm ring-1 ring-overlay/[0.05]"
     >
       <HotelCoverImage hotel={hotel} className="h-36 shrink-0" sizes="(max-width: 640px) 100vw, 25vw" />
@@ -24,6 +44,9 @@ function RecommendationCard({ hotel }: { hotel: Hotel }) {
             onClick={(e) => {
               e.preventDefault();
               toggleSaved(hotel.id);
+              void trackEvent("hotel", hotel.id, saved ? "unsave" : "save", {
+                source_surface: surface,
+              });
             }}
             className={`motion-press ${saved ? "text-red-500" : "text-ink-soft hover:text-red-500"}`}
           >

@@ -35,7 +35,11 @@ function RecommendationCard({
       }}
       className="motion-lift group flex h-full flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm ring-1 ring-overlay/[0.05]"
     >
-      <HotelCoverImage hotel={hotel} className="h-36 shrink-0" sizes="(max-width: 640px) 100vw, 25vw" />
+      <HotelCoverImage
+        hotel={hotel}
+        className="w-full shrink-0"
+        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+      />
       <div className="space-y-1 p-4">
         <div className="flex items-start justify-between">
           <h3 className="font-semibold">{hotel.name}</h3>

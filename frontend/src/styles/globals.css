@@ -465,3 +465,41 @@
     height: 1.5rem;
   }
 }
+
+/* Hero photo slideshow (replaces the old video hero). */
+@keyframes hero-photo-kenburns {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.06);
+  }
+}
+
+.hero-photo-slide {
+  transition: opacity 1400ms var(--ease-out-expo);
+  will-change: opacity;
+}
+
+.hero-photo-img {
+  transform: scale(1);
+  transform-origin: center;
+}
+
+.hero-photo-img[data-animate="true"] {
+  animation: hero-photo-kenburns 9s linear forwards;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-photo-slide {
+    transition: opacity 180ms linear !important;
+  }
+
+  .hero-photo-img,
+  .hero-photo-img[data-animate="true"] {
+    animation: none !important;
+    transform: none !important;
+    will-change: auto !important;
+  }
+}
